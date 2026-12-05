@@ -802,6 +802,46 @@ def toggle_receiving_adjustment(doc_id):
     return redirect(url_for("integration_1c.pending"))
 
 
+@bp.route("/pending/receiving-adjustments/exclude", methods=["POST"])
+def exclude_receiving_adjustments():
+    """Групповое исключение выбранных корректировок приходных накладных."""
+    guard = _admin_required()
+    if guard:
+        return guard
+
+    selected_ids = {
+        value
+        for value in (request.form.getlist("doc_ids") or [])
+        if str(value).isdigit()
+    }
+    if not selected_ids:
+        flash("Выберите хотя бы одну измененную накладную", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    # Исключаем только документы, которые действительно находятся в очереди
+    # корректировок сейчас. Так подмена id в POST не затронет другие приемки.
+    pending_by_id = {
+        str(doc.id): doc for doc, _diff_lines in _receiving_adjustments_candidates()
+    }
+    selected_documents = [
+        pending_by_id[doc_id] for doc_id in selected_ids if doc_id in pending_by_id
+    ]
+    if not selected_documents:
+        flash("Выбранные накладные уже отсутствуют в очереди выгрузки", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    excluded_at = datetime.utcnow()
+    for doc in selected_documents:
+        doc.accounting_entered_at = excluded_at
+    db.session.commit()
+
+    flash(
+        f"Из очереди выгрузки в 1С убрано накладных: {len(selected_documents)}",
+        "success",
+    )
+    return redirect(url_for("integration_1c.pending"))
+
+
 @bp.route("/pending/movement-correction/<int:doc_id>/toggle", methods=["POST"])
 def toggle_movement_correction(doc_id):
     """Убрать перемещение из очереди коррекции — бухгалтер поправил документ

@@ -207,6 +207,37 @@ def test_pending_lists_receiving_adjustment_and_toggle_excludes(db, client_logge
     assert doc.number not in html
 
 
+def test_pending_bulk_excludes_selected_receiving_adjustments(db, client_logged_in):
+    first = _make_pending_receiving_adjustment("НАКЛ-BULK-1")
+    second = _make_pending_receiving_adjustment("НАКЛ-BULK-2")
+
+    html = client_logged_in.get("/integrations/1c/pending").get_data(as_text=True)
+    assert 'id="selectAllAdjustments"' in html
+    assert f'name="doc_ids" value="{first.id}"' in html
+    assert f'name="doc_ids" value="{second.id}"' in html
+
+    resp = client_logged_in.post(
+        "/integrations/1c/pending/receiving-adjustments/exclude",
+        data={"doc_ids": [str(first.id), str(second.id)]},
+        follow_redirects=True,
+    )
+
+    assert "убрано накладных: 2" in resp.get_data(as_text=True)
+    db.session.refresh(first)
+    db.session.refresh(second)
+    assert first.accounting_entered_at is not None
+    assert second.accounting_entered_at is not None
+
+
+def test_pending_bulk_receiving_adjustments_requires_selection(db, client_logged_in):
+    resp = client_logged_in.post(
+        "/integrations/1c/pending/receiving-adjustments/exclude",
+        data={},
+        follow_redirects=True,
+    )
+    assert "Выберите хотя бы одну" in resp.get_data(as_text=True)
+
+
 def test_pending_lists_supplier_return_group_and_toggle_excludes_both_lines(db, client_logged_in):
     doc = _make_pending_supplier_return_group("НАКЛ-RET-2")
     html = client_logged_in.get("/integrations/1c/pending").get_data(as_text=True)
