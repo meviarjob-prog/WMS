@@ -424,10 +424,8 @@ def _receiving_adjustments_export():
     receiving.confirm_line — значит после них цифры больше не изменятся) и
     есть расхождение хотя бы по одной строке (qty != expected_qty) — 1С
     должна поправить "Количество" в уже заведенной приходной накладной под
-    фактически принятое (см. SyncWMS.bsl СкорректироватьПриемку). Она НЕ
-    трогает проведение документа — если накладная уже проведена, поправить
-    количество должен бухгалтер вручную (сама 1С-обработка это пропустит и
-    напишет предупреждение в диагностику).
+    фактически принятое (см. SyncWMS.bsl СкорректироватьПриемку). Если
+    накладная проведена, обработка перепроводит ее после корректировки.
 
     Еще не выгруженные — recount_synced_to_1c_at пусто; выгружаем ЦЕЛИКОМ
     актуальные qty по всем строкам документа (не только расходящимся) —
@@ -435,20 +433,23 @@ def _receiving_adjustments_export():
     поправлены."""
     payloads = []
     for doc, _diff_lines in _receiving_adjustments_candidates():
-        lines = doc.lines.all()
+        # Одна номенклатура может быть принята несколькими строками/коробами.
+        # В 1С ей соответствует одна строка накладной, поэтому передаем сумму,
+        # а не несколько конкурирующих значений (например, 3 + 45 = 48).
+        lines = _aggregated_lines(
+            {
+                "barcode": line.nomenclature.barcode,
+                "name": line.nomenclature.name,
+                "qty": line.qty,
+            }
+            for line in doc.lines.all()
+            if line.qty and line.qty > 0
+        )
         payloads.append(
             {
                 "id": doc.id,
                 "invoice_number": doc.number,
-                "lines": [
-                    {
-                        "barcode": line.nomenclature.barcode,
-                        "name": line.nomenclature.name,
-                        "qty": line.qty,
-                    }
-                    for line in lines
-                    if line.qty and line.qty > 0
-                ],
+                "lines": lines,
             }
         )
     return payloads

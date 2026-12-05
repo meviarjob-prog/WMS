@@ -29,7 +29,7 @@ TOKEN = "test-1c-token"
 def test_one_c_processing_recalculates_total_and_confirms_return_rows():
     root = Path(__file__).resolve().parents[1]
     source = (root / "integrations/1c/SyncWMS.bsl").read_text(encoding="utf-8")
-    assert source.count("ПересчитатьСуммуДокументаПоСтрокам(") == 2
+    assert source.count("ПересчитатьСуммуДокументаПоСтрокам(") == 3
     assert 'ИменаИтога.Добавить("СуммаДокумента")' in source
     assert 'ИменаСуммСтроки.Добавить("СуммаСНДС")' in source
     assert 'ИменаСуммСтроки.Добавить("СуммаВсего")' in source
@@ -47,6 +47,19 @@ def test_one_c_processing_recalculates_total_and_confirms_return_rows():
     assert "Возвраты разных заказов должны выгружаться отдельными" in source
     assert 'ПолучитьСвойствоИлиПустойМассив(\n\t\t\t\tДокВозврата, "return_ids")' in source
     assert 'Тело.Вставить("supplier_return_ids_are_rows", Истина)' in source
+
+
+def test_one_c_receiving_adjustment_aggregates_and_reposts_with_totals():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "integrations/1c/SyncWMS.bsl").read_text(encoding="utf-8")
+
+    assert "КоличествоWMSПоТоварам = Новый Соответствие" in source
+    assert "УжеСобрано + НовоеКоличество" in source
+    assert "ПересчитатьДенежныеПоляСтрокиПослеКоличества(" in source
+    assert "РежимЗаписиДокумента.Проведение" in source
+    assert "НачатьТранзакцию();" in source
+    assert "ОтменитьТранзакцию();" in source
+    assert '+ Строка(Изменение.Количество) + ", сумма "' in source
 
 
 def _set_token():
@@ -528,6 +541,37 @@ def test_export_includes_receiving_adjustment_when_recount_mismatches_invoice(db
     assert adjustment["id"] == doc.id
     assert adjustment["invoice_number"] == "НАКЛ-888"
     assert adjustment["lines"][0]["qty"] == 7
+
+
+def test_receiving_adjustment_aggregates_duplicate_item_lines(db, client_logged_in):
+    """Несколько коробов одного товара передаются в 1С одной итоговой строкой."""
+    _set_token()
+    wh = Warehouse(code="WH-1C-15-DUP", name="Основной склад")
+    db.session.add(wh)
+    db.session.commit()
+    item = _make_item("9990000010-DUP")
+    doc = ReceivingDocument(
+        number="НАКЛ-888-DUP",
+        warehouse_id=wh.id,
+        invoice_file_name="накладная.xlsx",
+        status="sorting",
+    )
+    db.session.add(doc)
+    db.session.commit()
+    db.session.add_all(
+        [
+            ReceivingLine(document_id=doc.id, nomenclature_id=item.id, qty=3, expected_qty=5),
+            ReceivingLine(document_id=doc.id, nomenclature_id=item.id, qty=45, expected_qty=45),
+        ]
+    )
+    db.session.commit()
+
+    resp = client_logged_in.get("/integrations/1c/api/export", headers={"X-1C-Token": TOKEN})
+    adjustment = resp.get_json()["receiving_adjustments"][0]
+
+    assert adjustment["invoice_number"] == "НАКЛ-888-DUP"
+    assert len(adjustment["lines"]) == 1
+    assert adjustment["lines"][0]["qty"] == 48
 
 
 def test_export_excludes_receiving_without_discrepancy(db, client_logged_in):
