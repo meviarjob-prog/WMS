@@ -53,13 +53,18 @@ def test_one_c_receiving_adjustment_aggregates_and_reposts_with_totals():
     root = Path(__file__).resolve().parents[1]
     source = (root / "integrations/1c/SyncWMS.bsl").read_text(encoding="utf-8")
 
-    assert "КоличествоWMSПоТоварам = Новый Соответствие" in source
-    assert "УжеСобрано + НовоеКоличество" in source
+    assert "ГруппыWMS = Новый Массив" in source
+    assert "НайтиРеквизитЗаказаТЧ(" in source
+    assert "НомераЗаказовСовпадают(" in source
+    assert "ТекущееКоличество <> НовоеКоличество" in source
+    assert "ТЧОбъекта.Удалить(СтрокиГруппы[ИндексДубля])" in source
+    assert '"Товар,НомерЗаказа,Количество,СтароеКоличество,КоличествоСтрок"' in source
     assert "ПересчитатьДенежныеПоляСтрокиПослеКоличества(" in source
     assert "РежимЗаписиДокумента.Проведение" in source
     assert "НачатьТранзакцию();" in source
     assert "ОтменитьТранзакцию();" in source
-    assert '+ Строка(Изменение.Количество) + ", сумма "' in source
+    assert '" (заказ " + Изменение.НомерЗаказа + ")")' in source
+    assert '+ Строка(Изменение.СтароеКоличество) + " -> "' in source
 
 
 def _set_token():
@@ -572,6 +577,54 @@ def test_receiving_adjustment_aggregates_duplicate_item_lines(db, client_logged_
     assert adjustment["invoice_number"] == "НАКЛ-888-DUP"
     assert len(adjustment["lines"]) == 1
     assert adjustment["lines"][0]["qty"] == 48
+
+
+def test_receiving_adjustment_keeps_same_item_separate_for_different_orders(
+    db, client_logged_in
+):
+    """Один SKU из разных заказов передается отдельными группами, чтобы
+    обработка 1С не меняла строку соседнего заказа."""
+    _set_token()
+    wh = Warehouse(code="WH-1C-15-ORD", name="Основной склад")
+    db.session.add(wh)
+    db.session.commit()
+    item = _make_item("9990000010-ORD")
+    doc = ReceivingDocument(
+        number="НАКЛ-888-ORD",
+        warehouse_id=wh.id,
+        invoice_file_name="накладная.xlsx",
+        status="sorting",
+    )
+    db.session.add(doc)
+    db.session.commit()
+    db.session.add_all(
+        [
+            ReceivingLine(
+                document_id=doc.id,
+                nomenclature_id=item.id,
+                qty=3,
+                expected_qty=5,
+                order_number="45",
+            ),
+            ReceivingLine(
+                document_id=doc.id,
+                nomenclature_id=item.id,
+                qty=7,
+                expected_qty=8,
+                order_number="46",
+            ),
+        ]
+    )
+    db.session.commit()
+
+    resp = client_logged_in.get(
+        "/integrations/1c/api/export", headers={"X-1C-Token": TOKEN}
+    )
+    adjustment = resp.get_json()["receiving_adjustments"][0]
+
+    assert [
+        (line["order_number"], line["qty"]) for line in adjustment["lines"]
+    ] == [("45", 3), ("46", 7)]
 
 
 def test_export_excludes_receiving_without_discrepancy(db, client_logged_in):

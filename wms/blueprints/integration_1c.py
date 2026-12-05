@@ -230,6 +230,44 @@ def _aggregated_lines(lines):
     return list(grouped.values())
 
 
+def _aggregated_receiving_lines(lines):
+    """Сводит строки приемки по товару и заказу поставщику.
+
+    Одинаковый SKU может встречаться в одной накладной в разных заказах.
+    Для корректировки существующей накладной 1С эти строки нельзя смешивать:
+    обработка сначала сопоставляет товар, затем номер заказа. Старые строки
+    без заказа по-прежнему сводятся только по товару.
+    """
+    grouped = {}
+    for line in lines:
+        barcode = str(line["barcode"] or "").strip()
+        name = str(line["name"] or "").strip()
+        product_key = barcode or name.casefold()
+        if not product_key:
+            continue
+        order_number = str(line.get("order_number") or "").strip()
+        key = (product_key, order_number.casefold())
+        initial = {"barcode": barcode, "name": name, "qty": 0}
+        if order_number:
+            initial["order_number"] = order_number
+        row = grouped.setdefault(key, initial)
+        row["qty"] += float(line["qty"] or 0)
+    return list(grouped.values())
+
+
+def _receiving_line_order_number(doc, line):
+    """Возвращает построчный заказ, а для старых документов — единственный
+    общий заказ из шапки. Список из нескольких заказов нельзя приписывать
+    каждой строке: такая неоднозначная строка остается без номера, и 1С
+    безопасно откажется корректировать ее автоматически."""
+    if line.order_number:
+        return line.order_number.strip()
+    document_order = str(doc.order_number or "").strip()
+    if any(separator in document_order for separator in (",", "/", ";")):
+        return ""
+    return document_order
+
+
 def _movement_reconciliation_payload(doc):
     lines = _aggregated_lines(
         {
@@ -265,10 +303,11 @@ def _receiving_reconciliation_payload(doc):
         "id": doc.id,
         "number": doc.number,
         "invoice_number": doc.number,
-        "lines": _aggregated_lines(
+        "lines": _aggregated_receiving_lines(
             {
                 "barcode": line.nomenclature.barcode,
                 "name": line.nomenclature.name,
+                "order_number": _receiving_line_order_number(doc, line),
                 "qty": line.qty,
             }
             for line in doc.lines
@@ -434,12 +473,13 @@ def _receiving_adjustments_export():
     payloads = []
     for doc, _diff_lines in _receiving_adjustments_candidates():
         # Одна номенклатура может быть принята несколькими строками/коробами.
-        # В 1С ей соответствует одна строка накладной, поэтому передаем сумму,
-        # а не несколько конкурирующих значений (например, 3 + 45 = 48).
-        lines = _aggregated_lines(
+        # Суммируем ее внутри одного заказа, но сохраняем отдельные строки для
+        # разных заказов (например, заказ 45: 3+45=48, заказ 46: отдельно).
+        lines = _aggregated_receiving_lines(
             {
                 "barcode": line.nomenclature.barcode,
                 "name": line.nomenclature.name,
+                "order_number": _receiving_line_order_number(doc, line),
                 "qty": line.qty,
             }
             for line in doc.lines.all()
