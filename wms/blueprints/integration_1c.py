@@ -864,6 +864,45 @@ def toggle_movement_correction(doc_id):
     return redirect(url_for("integration_1c.pending"))
 
 
+@bp.route("/pending/movement-corrections/exclude", methods=["POST"])
+def exclude_movement_corrections():
+    """Групповое исключение выбранных перемещений из очереди коррекции."""
+    guard = _admin_required()
+    if guard:
+        return guard
+
+    selected_ids = {
+        value
+        for value in (request.form.getlist("doc_ids") or [])
+        if str(value).isdigit()
+    }
+    if not selected_ids:
+        flash("Выберите хотя бы одно перемещение", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    # Разрешаем снять отметку только с документов, которые действительно
+    # находятся в очереди коррекции в момент запроса.
+    pending_by_id = {
+        str(doc.id): doc for doc in _movement_corrections_candidates()
+    }
+    selected_documents = [
+        pending_by_id[doc_id] for doc_id in selected_ids if doc_id in pending_by_id
+    ]
+    if not selected_documents:
+        flash("Выбранные перемещения уже отсутствуют в очереди коррекции", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    for doc in selected_documents:
+        doc.composition_changed_at = None
+    db.session.commit()
+
+    flash(
+        f"Из очереди коррекции 1С убрано перемещений: {len(selected_documents)}",
+        "success",
+    )
+    return redirect(url_for("integration_1c.pending"))
+
+
 @bp.route("/pending/supplier-return/<int:receiving_document_id>/toggle", methods=["POST"])
 def toggle_supplier_return(receiving_document_id):
     """Возврат выгружается в 1С одним документом на всю приемку сразу (см.

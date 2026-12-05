@@ -128,26 +128,38 @@
     «Обмен с 1С»). Если документ в 1С уже проведен, коррекция не пройдет —
     исправить придется вручную.
   </p>
+  <form method="post" action="{{ url_for('integration_1c.exclude_movement_corrections') }}"
+        id="movementCorrectionsBulkForm"
+        onsubmit="return !event.submitter || event.submitter.id !== 'excludeSelectedMovementCorrections' || confirm('Убрать выбранные перемещения из очереди коррекции 1С?');">
+  <div class="d-flex align-items-center gap-2 mb-2">
+    <button type="submit" class="btn btn-sm btn-outline-danger" id="excludeSelectedMovementCorrections" disabled>
+      ✕ Убрать выбранные из выгрузки
+    </button>
+    <span class="text-muted small" id="selectedMovementCorrectionsCount">Выбрано: 0</span>
+  </div>
   <table class="table table-sm align-middle mb-0">
-    <thead><tr><th>Номер</th><th>Куда</th><th>Коробов сейчас</th><th></th></tr></thead>
+    <thead><tr><th style="width:2.5rem"><input class="form-check-input" type="checkbox" id="selectAllMovementCorrections" aria-label="Выбрать все перемещения"></th><th>Номер</th><th>Куда</th><th>Коробов сейчас</th><th></th></tr></thead>
     <tbody>
     {% for d in movement_corrections %}
       <tr>
+        <td><input class="form-check-input movement-correction-checkbox" type="checkbox" name="doc_ids" value="{{ d.id }}" aria-label="Выбрать перемещение {{ d.number }}"></td>
         <td><a href="{{ url_for('movement.detail', doc_id=d.id) }}">{{ d.number }}</a></td>
         <td>{{ d.to_warehouse.name if d.to_warehouse else '—' }}</td>
         <td>{{ d.lines.count() }}</td>
         <td class="text-end">
-          <form method="post" action="{{ url_for('integration_1c.toggle_movement_correction', doc_id=d.id) }}"
-                onsubmit="return confirm('Убрать перемещение {{ d.number }} из очереди коррекции 1С?');">
-            <button type="submit" class="btn btn-sm btn-outline-danger">✕ Убрать из выгрузки</button>
-          </form>
+          <button type="submit" class="btn btn-sm btn-outline-danger"
+                  formaction="{{ url_for('integration_1c.toggle_movement_correction', doc_id=d.id) }}"
+                  onclick="return confirm('Убрать перемещение {{ d.number }} из очереди коррекции 1С?');">
+            ✕ Убрать из выгрузки
+          </button>
         </td>
       </tr>
     {% else %}
-      <tr><td colspan="4" class="text-muted">Очередь пуста</td></tr>
+      <tr><td colspan="5" class="text-muted">Очередь пуста</td></tr>
     {% endfor %}
     </tbody>
   </table>
+  </form>
 </div>
 {% endblock %}
 
@@ -158,6 +170,29 @@
   const checkboxes = Array.from(document.querySelectorAll('.adjustment-checkbox'));
   const submitButton = document.getElementById('excludeSelectedAdjustments');
   const counter = document.getElementById('selectedAdjustmentsCount');
+  if (!selectAll || !submitButton || !counter) return;
+
+  const updateSelection = () => {
+    const selected = checkboxes.filter((checkbox) => checkbox.checked).length;
+    counter.textContent = `Выбрано: ${selected}`;
+    submitButton.disabled = selected === 0;
+    selectAll.checked = checkboxes.length > 0 && selected === checkboxes.length;
+    selectAll.indeterminate = selected > 0 && selected < checkboxes.length;
+  };
+
+  selectAll.addEventListener('change', () => {
+    checkboxes.forEach((checkbox) => { checkbox.checked = selectAll.checked; });
+    updateSelection();
+  });
+  checkboxes.forEach((checkbox) => checkbox.addEventListener('change', updateSelection));
+  updateSelection();
+})();
+
+(() => {
+  const selectAll = document.getElementById('selectAllMovementCorrections');
+  const checkboxes = Array.from(document.querySelectorAll('.movement-correction-checkbox'));
+  const submitButton = document.getElementById('excludeSelectedMovementCorrections');
+  const counter = document.getElementById('selectedMovementCorrectionsCount');
   if (!selectAll || !submitButton || !counter) return;
 
   const updateSelection = () => {
