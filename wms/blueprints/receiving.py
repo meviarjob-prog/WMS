@@ -478,6 +478,42 @@ def _find_nomenclature_for_invoice_row(row):
     return Nomenclature.query.filter(func.lower(Nomenclature.name) == name.lower()).first()
 
 
+def _group_invoice_rows_for_receiving(rows):
+    """Сопоставляет и объединяет строки накладной до создания приемки.
+
+    Ключ — номенклатура WMS и номер заказа поставщику. Поэтому один товар,
+    повторенный в файле в рамках одного заказа, сразу становится одной
+    строкой приемки с суммарным количеством, а позиции разных заказов не
+    смешиваются. Порядок первого появления позиции сохраняется.
+    """
+    grouped = {}
+    unmatched_names = []
+    matched_source_rows = 0
+
+    for row in rows:
+        item = _find_nomenclature_for_invoice_row(row)
+        if not item:
+            unmatched_names.append(row["name"])
+            continue
+
+        matched_source_rows += 1
+        order_number = row.get("order_number") or ""
+        key = (item.id, order_number)
+        group = grouped.setdefault(
+            key,
+            {
+                "item": item,
+                "qty": 0,
+                "order_number": order_number,
+                "source_rows": 0,
+            },
+        )
+        group["qty"] += row["qty"]
+        group["source_rows"] += 1
+
+    return list(grouped.values()), unmatched_names, matched_source_rows
+
+
 @bp.route("/import-invoice", methods=["GET", "POST"])
 def import_invoice_form():
     """Загрузка приходной накладной из 1С (см.
@@ -560,23 +596,19 @@ def import_invoice_form():
         db.session.add(doc)
         db.session.flush()
 
-        matched = 0
-        unmatched_names = []
-        for row in invoice.rows:
-            item = _find_nomenclature_for_invoice_row(row)
-            if not item:
-                unmatched_names.append(row["name"])
-                continue
+        grouped_rows, unmatched_names, matched_source_rows = _group_invoice_rows_for_receiving(
+            invoice.rows
+        )
+        for row in grouped_rows:
             db.session.add(
                 ReceivingLine(
                     document_id=doc.id,
-                    nomenclature_id=item.id,
+                    nomenclature_id=row["item"].id,
                     qty=row["qty"],
                     expected_qty=row["qty"],
                     order_number=row["order_number"],
                 )
             )
-            matched += 1
         db.session.commit()
     except Exception:  # noqa: BLE001
         db.session.rollback()
@@ -588,7 +620,10 @@ def import_invoice_form():
         )
         return redirect(url_for("receiving.import_invoice_form"))
 
-    message = f"Накладная № {doc.number} загружена: {matched} поз. от «{supplier.name}»"
+    message = f"Накладная № {doc.number} загружена: {len(grouped_rows)} поз. от «{supplier.name}»"
+    merged_count = matched_source_rows - len(grouped_rows)
+    if merged_count:
+        message += f". Объединено повторных строк: {merged_count}"
     if unmatched_names:
         shown = ", ".join(unmatched_names[:5])
         more = "…" if len(unmatched_names) > 5 else ""

@@ -255,6 +255,60 @@ def test_upload_creates_document_with_invoice_number_and_supplier(db, client_log
     assert resp.request.path == f"/receiving/{doc.id}/confirm"
 
 
+def test_upload_aggregates_duplicate_item_rows_in_same_order(db, client_logged_in):
+    warehouse = _make_warehouse()
+    item = Nomenclature(sku="НФ-DUP-1", barcode="8880000201", name="Товар-дубль", unit="шт")
+    db.session.add(item)
+    db.session.commit()
+
+    file_stream = _build_invoice_xlsx(
+        rows=(
+            ("НФ-DUP-1", "Товар-дубль", 3, "Заказ поставщику 45 от 07.10.2026"),
+            ("НФ-DUP-1", "Товар-дубль", 45, "Заказ поставщику 45 от 07.10.2026"),
+        ),
+        with_order_column=True,
+    )
+    resp = client_logged_in.post(
+        "/receiving/import-invoice",
+        data={"warehouse_id": warehouse.id, "order_number": "", "file": (file_stream, "invoice.xlsx")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+
+    doc = ReceivingDocument.query.filter_by(number="1706").first()
+    assert doc.lines.count() == 1
+    line = doc.lines.first()
+    assert line.nomenclature_id == item.id
+    assert line.qty == 48
+    assert line.expected_qty == 48
+    assert line.order_number == "45"
+    assert "Объединено повторных строк: 1" in resp.get_data(as_text=True)
+
+
+def test_upload_keeps_same_item_separate_for_different_orders(db, client_logged_in):
+    warehouse = _make_warehouse()
+    item = Nomenclature(sku="НФ-DUP-2", barcode="8880000202", name="Товар двух заказов", unit="шт")
+    db.session.add(item)
+    db.session.commit()
+
+    file_stream = _build_invoice_xlsx(
+        rows=(
+            ("НФ-DUP-2", "Товар двух заказов", 3, "Заказ поставщику 45 от 07.10.2026"),
+            ("НФ-DUP-2", "Товар двух заказов", 45, "Заказ поставщику 46 от 08.10.2026"),
+        ),
+        with_order_column=True,
+    )
+    client_logged_in.post(
+        "/receiving/import-invoice",
+        data={"warehouse_id": warehouse.id, "order_number": "", "file": (file_stream, "invoice.xlsx")},
+        content_type="multipart/form-data",
+    )
+
+    doc = ReceivingDocument.query.filter_by(number="1706").first()
+    lines = doc.lines.order_by(ReceivingLine.id).all()
+    assert [(line.qty, line.order_number) for line in lines] == [(3, "45"), (45, "46")]
+
+
 def test_upload_saves_order_number_and_invoice_file(db, client_logged_in):
     """№ заявки вносится вручную (в файле 1С его нет), а сам файл сохраняется
     для скачивания позже — см. receiving.download_invoice_file."""
