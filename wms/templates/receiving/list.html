@@ -90,7 +90,7 @@
       {% set total_qty = total_qty_by_doc.get(d.id, 0) %}
       <tr class="{{ 'table-danger' if returns_count else ('table-warning' if has_mismatch else '') }}">
         <td>{{ d.number }}</td>
-        <td>{{ (d.created_at|msk).strftime('%d.%m.%Y %H:%M') }}</td>
+        <td>{{ d.invoice_date.strftime('%d.%m.%Y') if d.invoice_date else (d.created_at|msk).strftime('%d.%m.%Y %H:%M') }}</td>
         <td>{{ d.warehouse.name }}</td>
         <td>{{ d.supplier or '' }}</td>
         <td>{{ d.order_number or '' }}</td>
@@ -177,7 +177,7 @@
           {% endif %}
         </div>
         <div class="small text-muted">{{ d.warehouse.name }}{% if d.supplier %} · {{ d.supplier }}{% endif %}{% if d.order_number %} · № заказа: {{ d.order_number }}{% endif %}</div>
-        <div class="small text-muted">{{ (d.created_at|msk).strftime('%d.%m.%Y') }}{% if d.created_by %} · Автор: {{ d.created_by.display_name() }}{% endif %} · Кол-во: {{ total_qty | int if total_qty == total_qty | int else total_qty | round(3) }}</div>
+        <div class="small text-muted">{{ d.invoice_date.strftime('%d.%m.%Y') if d.invoice_date else (d.created_at|msk).strftime('%d.%m.%Y') }}{% if d.created_by %} · Автор: {{ d.created_by.display_name() }}{% endif %} · Кол-во: {{ total_qty | int if total_qty == total_qty | int else total_qty | round(3) }}</div>
         {% if returns_count %}<div class="small text-danger">↩ Возвратов: {{ returns_count }}</div>{% endif %}
         {% if has_mismatch %}<div class="small text-danger">⚠ Есть расхождение с накладной</div>{% endif %}
         {% if d.is_from_invoice_import() %}

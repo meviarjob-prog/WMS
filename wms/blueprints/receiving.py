@@ -198,8 +198,14 @@ def _apply_column_filters(query):
             # день в московском времени -> диапазон в UTC (в БД хранится UTC)
             start = day - timedelta(hours=3)
             query = query.filter(
-                ReceivingDocument.created_at >= start,
-                ReceivingDocument.created_at < start + timedelta(days=1),
+                or_(
+                    ReceivingDocument.invoice_date == day.date(),
+                    and_(
+                        ReceivingDocument.invoice_date.is_(None),
+                        ReceivingDocument.created_at >= start,
+                        ReceivingDocument.created_at < start + timedelta(days=1),
+                    ),
+                )
             )
     if text("f_warehouse"):
         query = query.filter(
@@ -274,7 +280,10 @@ def list_documents():
     if warehouse_id:
         query = query.filter(ReceivingDocument.warehouse_id == warehouse_id)
 
-    documents = query.order_by(ReceivingDocument.created_at.desc()).all()
+    documents = query.order_by(
+        func.coalesce(ReceivingDocument.invoice_date, func.date(ReceivingDocument.created_at)).desc(),
+        ReceivingDocument.created_at.desc(),
+    ).all()
 
     # Возвраты и расхождения с накладной — одним batch-запросом сразу по
     # всем документам страницы, чтобы подсветить их в списке (не заходя в
@@ -587,6 +596,7 @@ def import_invoice_form():
             supplier=invoice.supplier_name,
             supplier_id=supplier.id,
             created_by_id=current_user.id,
+            invoice_date=invoice.invoice_date,
             # Поле документа оставляем для списка/поиска и совместимости со
             # старыми данными; точная привязка хранится в ReceivingLine.
             order_number=", ".join(order_numbers)[:50] or None,

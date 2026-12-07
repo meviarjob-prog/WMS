@@ -802,6 +802,10 @@ class ReceivingDocument(db.Model):
         db.Integer, db.ForeignKey("boxes.id"), nullable=True
     )
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    # Дата документа из заголовка загруженной накладной 1С. Храним отдельно
+    # от created_at: последнее остается точным временем загрузки в WMS и
+    # используется для истории этапов приемки.
+    invoice_date = db.Column(db.Date, nullable=True)
     # Когда документ перешел на пересчет/разбраковку — для истории статусов
     # на странице приемки (см. receiving.send_to_recount/send_to_sorting).
     # У приемок, завершенных до появления этих отметок, останутся пустыми.

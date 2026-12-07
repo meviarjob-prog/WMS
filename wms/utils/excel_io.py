@@ -198,7 +198,13 @@ def export_receiving_to_excel(documents) -> bytes:
             ws.append(
                 [
                     doc.number,
-                    doc.created_at.strftime("%Y-%m-%d %H:%M") if doc.created_at else "",
+                    (
+                        doc.invoice_date.strftime("%Y-%m-%d")
+                        if doc.invoice_date
+                        else doc.created_at.strftime("%Y-%m-%d %H:%M")
+                        if doc.created_at
+                        else ""
+                    ),
                     doc.warehouse.name if doc.warehouse else "",
                     doc.supplier or "",
                     status_map.get(doc.status, doc.status),

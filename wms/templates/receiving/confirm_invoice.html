@@ -7,6 +7,7 @@
 <h4 class="mb-1">Накладная № {{ doc.number }}</h4>
 <div class="text-muted mb-3">
   {% if doc.supplier %}{{ doc.supplier }} · {% endif %}{{ doc.warehouse.name }}
+  {% if doc.invoice_date %} · Дата накладной: {{ doc.invoice_date.strftime('%d.%m.%Y') }}{% endif %}
   {% if doc.order_number %} · № заказа: {{ doc.order_number }}{% endif %}
   {% if doc.created_by %} · Автор: {{ doc.created_by.display_name() }}{% endif %}
   ·

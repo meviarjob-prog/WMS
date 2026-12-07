@@ -17,6 +17,7 @@ shipment_plan_import.py, ищем по смыслу (заголовки "Код"
 
 import io
 import re
+from datetime import datetime
 from html.parser import HTMLParser
 
 from openpyxl import load_workbook
@@ -46,6 +47,21 @@ _HEADER_BARCODE_MARKERS = ("штрихкод", "штрих-код", "barcode", "
 _HEADER_ORDER_MARKERS = ("заказ",)
 _STOP_MARKERS = ("итого", "всего наименований")
 
+_RUSSIAN_MONTHS = {
+    "января": 1,
+    "февраля": 2,
+    "марта": 3,
+    "апреля": 4,
+    "мая": 5,
+    "июня": 6,
+    "июля": 7,
+    "августа": 8,
+    "сентября": 9,
+    "октября": 10,
+    "ноября": 11,
+    "декабря": 12,
+}
+
 
 def _norm(value):
     return str(value).strip() if value is not None else ""
@@ -60,10 +76,37 @@ class ParsedInvoice:
     def __init__(self, invoice_number, invoice_date_text, supplier_name, supplier_inn, supplier_phone):
         self.invoice_number = invoice_number
         self.invoice_date_text = invoice_date_text
+        self.invoice_date = _parse_invoice_date(invoice_date_text)
         self.supplier_name = supplier_name
         self.supplier_inn = supplier_inn
         self.supplier_phone = supplier_phone
         self.rows = []  # list[dict]: code, name, qty
+
+
+def _parse_invoice_date(value):
+    """Преобразует дату из заголовка печатной формы 1С в ``date``.
+
+    Встречаются как даты с русским названием месяца (``1 декабря 2026``),
+    так и цифровые варианты. Нераспознанную дату не подменяем сегодняшней:
+    это скрыло бы ошибку и нарушило требование хранить дату самой накладной.
+    """
+    text = re.sub(r"\s+", " ", _norm(value).replace("\xa0", " ")).strip(" .")
+    for fmt in ("%d.%m.%Y", "%d/%m/%Y", "%Y-%m-%d", "%d.%m.%y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            pass
+
+    match = re.fullmatch(r"(\d{1,2})\s+([а-яё]+)\s+(\d{4})", text, re.IGNORECASE)
+    if match:
+        month = _RUSSIAN_MONTHS.get(match.group(2).lower())
+        if month:
+            try:
+                return datetime(int(match.group(3)), month, int(match.group(1))).date()
+            except ValueError:
+                pass
+
+    raise InvoiceParseError(f"Не удалось распознать дату накладной «{value}»")
 
 
 class _ArrayCell:

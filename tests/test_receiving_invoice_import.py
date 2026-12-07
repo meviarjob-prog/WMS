@@ -5,6 +5,7 @@
 сверяет их на упрощенной мобильной форме (список + количество + галочка)."""
 
 import io
+from datetime import date
 
 import openpyxl
 import pytest
@@ -64,6 +65,7 @@ def test_parse_invoice_extracts_header_and_rows():
     invoice = parse_invoice(file_stream)
 
     assert invoice.invoice_number == "1706"
+    assert invoice.invoice_date == date(2026, 9, 10)
     assert invoice.supplier_name.startswith("ИП Кииков Мурат Борисович")
     assert invoice.supplier_inn == "091701566682"
     assert invoice.supplier_phone == "89283882790"
@@ -241,6 +243,7 @@ def test_upload_creates_document_with_invoice_number_and_supplier(db, client_log
     assert doc is not None
     assert doc.warehouse_id == warehouse.id
     assert doc.supplier_id is not None
+    assert doc.invoice_date == date(2026, 9, 10)
 
     supplier = Supplier.query.get(doc.supplier_id)
     assert supplier.inn == "091701566682"
@@ -253,6 +256,10 @@ def test_upload_creates_document_with_invoice_number_and_supplier(db, client_log
 
     # Редиректит сразу на мобильную форму сверки, а не на обычную детальную.
     assert resp.request.path == f"/receiving/{doc.id}/confirm"
+
+    exported = client_logged_in.get(f"/receiving/{doc.id}/export.xlsx")
+    exported_wb = openpyxl.load_workbook(io.BytesIO(exported.data), data_only=True)
+    assert exported_wb.active["B2"].value == "2026-09-10"
 
 
 def test_upload_aggregates_duplicate_item_rows_in_same_order(db, client_logged_in):
@@ -818,6 +825,7 @@ def test_parse_invoice_date_not_truncated_by_letter_ge_in_month_name():
     invoice = parse_invoice(buf)
 
     assert invoice.invoice_date_text == "4 августа 2026"
+    assert invoice.invoice_date == date(2026, 8, 4)
 
 
 def test_upload_requires_order_number(db, client_logged_in):

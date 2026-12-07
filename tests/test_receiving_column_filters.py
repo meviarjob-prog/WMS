@@ -1,7 +1,7 @@
 """Поиск по каждой колонке списка приемок и галочка «Приемки без
 накладных» (receiving.list_documents)."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 from wms.extensions import db
 from wms.models import (
@@ -75,6 +75,15 @@ def test_column_filter_by_date_uses_moscow_day(db, client_logged_in):
     assert _ids(client_logged_in, "f_date=2026-10-06") == {"CF-A"}
     assert _ids(client_logged_in, "f_date=2026-10-05") == set()
     assert _ids(client_logged_in, "f_date=2026-10-07") == {"CF-B"}
+
+
+def test_column_filter_prefers_invoice_date_for_imported_document(db, client_logged_in):
+    _, imported = _docs()
+    imported.invoice_date = date(2026, 9, 10)
+    db.session.commit()
+
+    assert _ids(client_logged_in, "f_date=2026-09-10") == {"CF-B"}
+    assert _ids(client_logged_in, "f_date=2026-10-07") == set()
 
 
 def test_filter_row_rendered_and_reset_link(db, client_logged_in):
