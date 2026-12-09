@@ -16,8 +16,10 @@ body {
   z-index: 2;
   left: 0;
   right: 0;
-  bottom: -22px;
-  height: 27px;
+  /* Основная часть гирлянды лежит внутри темной панели; наружу выступают
+     только нижние кончики веток, поэтому белая полоса за хвоей исчезает. */
+  bottom: -6px;
+  height: 30px;
   pointer-events: none;
   background-image: url("../images/new-year-garland.png");
   background-position: center center;
