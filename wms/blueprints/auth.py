@@ -4,9 +4,10 @@ from flask import Blueprint, flash, redirect, render_template, request, session,
 from flask_login import current_user, login_required, login_user, logout_user
 
 from ..extensions import db
-from ..models import FULFILLMENT_SECTIONS, MVB_ROLES, SECTIONS, User, Warehouse
+from ..models import AppSetting, FULFILLMENT_SECTIONS, MVB_ROLES, SECTIONS, User, Warehouse
 
 bp = Blueprint("auth", __name__)
+NEW_YEAR_THEME_KEY = "new_year_theme_enabled"
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -75,6 +76,27 @@ def users():
         warehouses=warehouses,
         shipping_label_sender=get_shipping_label_sender_override(),
     )
+
+
+@bp.route("/settings/new-year-theme", methods=["POST"])
+@login_required
+def update_new_year_theme():
+    """Включает или отключает сезонное оформление во всей основной WMS."""
+    if not _require_admin():
+        return redirect(url_for("main.index"))
+
+    enabled = request.form.get("enabled") == "on"
+    setting = db.session.get(AppSetting, NEW_YEAR_THEME_KEY)
+    if setting is None:
+        setting = AppSetting(key=NEW_YEAR_THEME_KEY)
+        db.session.add(setting)
+    setting.value = "1" if enabled else "0"
+    db.session.commit()
+    flash(
+        f"Новогоднее оформление {'включено' if enabled else 'отключено'}",
+        "success",
+    )
+    return redirect(url_for("auth.users"))
 
 
 @bp.route("/users/create", methods=["POST"])

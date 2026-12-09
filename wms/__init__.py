@@ -977,12 +977,16 @@ def create_app(config_class=Config):
     def inject_globals():
         from datetime import datetime
 
-        from .models import CELL_CAPACITY
+        from .models import AppSetting, CELL_CAPACITY
+
+        new_year_theme = db.session.get(AppSetting, "new_year_theme_enabled")
 
         return {
             "current_year": datetime.now().year,
             "CELL_CAPACITY": CELL_CAPACITY,
             "demo_mode": app.config.get("DEMO_MODE", False),
+            # Если настройка еще не создавалась, тема включена по умолчанию.
+            "new_year_theme_enabled": new_year_theme is None or new_year_theme.value != "0",
         }
 
     return app

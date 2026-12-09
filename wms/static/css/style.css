@@ -2,6 +2,88 @@ body {
   background-color: #f5f6f8;
 }
 
+/* Сдержанное сезонное оформление: затрагивает только общую шапку WMS.
+   Рабочие таблицы, формы и сканирование остаются без декоративных слоев. */
+.new-year-theme .navbar {
+  position: sticky;
+  overflow: visible;
+  background: linear-gradient(90deg, #17222e 0%, #212529 55%, #17222e 100%) !important;
+}
+
+.new-year-theme .navbar::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  bottom: -8px;
+  height: 10px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 10px 2px, #ffe08a 0 1.5px, #e6a82d 2px, transparent 3px) 0 1px / 72px 8px repeat-x,
+    repeating-linear-gradient(165deg, #367146 0 3px, #174c31 3px 6px, #0d3825 6px 9px);
+  border-bottom: 1px solid rgba(255, 224, 138, .55);
+  box-shadow: 0 2px 5px rgba(11, 52, 32, .22);
+}
+
+.new-year-theme .wms-brand-icon {
+  display: inline-block;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .35));
+  transform: translateY(-1px);
+}
+
+.seasonal-greeting {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  flex: 0 0 auto;
+  margin-right: .65rem;
+  padding: .28rem .65rem;
+  border: 1px solid rgba(236, 190, 77, .75);
+  border-radius: 999px;
+  color: #ffe6a3;
+  background: rgba(47, 93, 61, .34);
+  font-size: .78rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.seasonal-snowflakes {
+  position: absolute;
+  z-index: 0;
+  top: 49px;
+  left: 0;
+  right: 0;
+  height: 58px;
+  overflow: hidden;
+  pointer-events: none;
+  color: #2f77b5;
+  opacity: .13;
+}
+
+.seasonal-snowflakes span {
+  position: absolute;
+  font-size: 1.35rem;
+}
+.seasonal-snowflakes span:nth-child(1) { left: 14%; top: 17px; }
+.seasonal-snowflakes span:nth-child(2) { left: 23%; top: 4px; font-size: 1rem; }
+.seasonal-snowflakes span:nth-child(3) { left: 57%; top: 22px; font-size: 1.1rem; }
+
+@media (max-width: 1599.98px) {
+  .seasonal-greeting { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .new-year-theme .navbar::after {
+    animation: seasonal-lights 3.2s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes seasonal-lights {
+  from { filter: brightness(.93); }
+  to { filter: brightness(1.12); }
+}
+
 .card {
   border: none;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);

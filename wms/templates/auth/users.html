@@ -3,6 +3,23 @@
 {% block content %}
 <h3 class="mb-4">Настройки</h3>
 
+<h5 class="mb-3">Оформление</h5>
+<div class="card p-3 mb-5" style="max-width:720px">
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+    <div>
+      <div class="fw-semibold">Новогодняя тема</div>
+      <div class="text-muted small">Праздничное оформление верхнего меню без изменений рабочих таблиц и кнопок.</div>
+    </div>
+    <form method="post" action="{{ url_for('auth.update_new_year_theme') }}" class="d-flex align-items-center gap-3">
+      <div class="form-check form-switch mb-0">
+        <input class="form-check-input" type="checkbox" role="switch" name="enabled" id="newYearThemeEnabled" {% if new_year_theme_enabled %}checked{% endif %}>
+        <label class="form-check-label" for="newYearThemeEnabled">Включить</label>
+      </div>
+      <button type="submit" class="btn btn-sm btn-outline-primary">Сохранить</button>
+    </form>
+  </div>
+</div>
+
 <h5 class="mb-3">Маркетплейсы</h5>
 <div class="row g-3 mb-5">
   <div class="col-12 col-md-4">
