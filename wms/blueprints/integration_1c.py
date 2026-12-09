@@ -78,6 +78,7 @@ def _to_warehouse_name_for_1c(doc):
 # (см. проверку в самих view). Импортируется в wms/__init__.py.
 API_1C_PUBLIC_ENDPOINTS = {
     "integration_1c.export",
+    "integration_1c.stock",
     "integration_1c.export_confirm",
     "integration_1c.reconciliation",
 }
@@ -580,6 +581,56 @@ def reconciliation():
             "period": {"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
             "movements": [_movement_reconciliation_payload(doc) for doc in movements],
             "receivings": [_receiving_reconciliation_payload(doc) for doc in receivings],
+        }
+    )
+
+
+@bp.route("/api/stock")
+def stock():
+    """Текущий физический остаток по товарам на складах «Основной» и «Склад №2
+    (Шоссейная 167)» — ровно то, что показывает «Номенклатура»: короба +
+    неразмещенный остаток (см. nomenclature._stock_by_item_and_warehouse).
+    Склады-города маркетплейсов сюда не входят — это уже отгрузка.
+
+    Только чтение, тот же токен, что у обмена с 1С. Нужен внешним отчетам
+    (Woronka: «Товарный баланс», «Остатки»), чтобы не брать завышенный остаток
+    из 1С, куда отгрузки попадают черновиками."""
+    if not _check_token():
+        return jsonify({"ok": False, "error": "Неверный или отсутствующий токен"}), 401
+    from ..models import Nomenclature
+    from .nomenclature import _stock_by_item_and_warehouse, _stock_warehouses
+
+    warehouses = _stock_warehouses()
+    names = {wh.id: wh.name for wh in warehouses}
+    qty = _stock_by_item_and_warehouse(warehouse_ids=list(names))
+    items = {
+        i.id: i
+        for i in Nomenclature.query.filter(
+            Nomenclature.id.in_({nid for nid, _ in qty})
+        ).all()
+    } if qty else {}
+    lines = []
+    for (nid, wid), q in sorted(qty.items()):
+        item = items.get(nid)
+        if item is None or not q:
+            continue
+        lines.append(
+            {
+                "barcode": item.barcode,
+                "barcode2": item.barcode2,
+                "sku": item.sku,
+                "name": item.name,
+                "size": item.size,
+                "warehouse": names[wid],
+                "qty": float(q),
+            }
+        )
+    return jsonify(
+        {
+            "ok": True,
+            "at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+            "warehouses": [wh.name for wh in warehouses],
+            "lines": lines,
         }
     )
 
