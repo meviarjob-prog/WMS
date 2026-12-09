@@ -14,7 +14,7 @@
 <link rel="icon" href="{{ url_for('static', filename='icons/icon-192.png') }}">
 
 <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css') }}" rel="stylesheet">
-<link href="{{ url_for('static', filename='css/style.css', v=2) }}" rel="stylesheet">
+<link href="{{ url_for('static', filename='css/style.css', v=3) }}" rel="stylesheet">
 {% block extra_head %}{% endblock %}
 </head>
 <body class="{{ 'new-year-theme' if new_year_theme_enabled else '' }}">
@@ -116,7 +116,9 @@
   </div>
 </nav>
 {% if new_year_theme_enabled %}
-<div class="seasonal-snowflakes" aria-hidden="true"><span>❄</span><span>❄</span><span>❄</span></div>
+<div class="seasonal-snowflakes" aria-hidden="true">
+  {% for _ in range(12) %}<span>❄</span>{% endfor %}
+</div>
 {% endif %}
 
 <div class="container-fluid px-4 app-content">

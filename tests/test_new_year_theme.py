@@ -8,6 +8,8 @@ def test_new_year_theme_is_enabled_by_default(client_logged_in):
     assert '<body class="new-year-theme">' in html
     assert "С наступающим!" in html
     assert "🎁" in html
+    assert "seasonal-snowflakes" in html
+    assert html.count("<span>❄</span>") >= 12
 
 
 def test_admin_can_disable_and_enable_new_year_theme(client_logged_in):
