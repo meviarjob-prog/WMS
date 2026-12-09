@@ -211,6 +211,49 @@ def test_regular_user_cannot_change_movement_box_limit(db, client):
     assert Warehouse.query.get(marketplace.id).movement_box_limit == 20
 
 
+def test_admin_bulk_configures_selected_marketplace_warehouse_limits(db, client_logged_in):
+    selected_ozon = Warehouse(code="MP-BULK-OZON", name="Казань", marketplace="ozon")
+    selected_wb = Warehouse(code="MP-BULK-WB", name="Коледино", marketplace="wb")
+    unselected = Warehouse(code="MP-BULK-SKIP", name="Тверь", marketplace="ozon")
+    own = Warehouse(code="MP-BULK-OWN", name="Основной")
+    db.session.add_all([selected_ozon, selected_wb, unselected, own])
+    db.session.commit()
+
+    html = client_logged_in.get("/warehouses/").get_data(as_text=True)
+    assert "/warehouses/movement-box-limit/bulk" in html
+    assert 'id="movement-box-limit-select-all"' in html
+
+    response = client_logged_in.post(
+        "/warehouses/movement-box-limit/bulk",
+        data={
+            "movement_box_limit": "45",
+            "warehouse_ids": [str(selected_ozon.id), str(selected_wb.id), str(own.id)],
+        },
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+    assert Warehouse.query.get(selected_ozon.id).movement_box_limit == 45
+    assert Warehouse.query.get(selected_wb.id).movement_box_limit == 45
+    assert Warehouse.query.get(unselected.id).movement_box_limit == 20
+    assert Warehouse.query.get(own.id).movement_box_limit == 20
+
+
+def test_bulk_movement_box_limit_requires_selected_warehouse(db, client_logged_in):
+    marketplace = Warehouse(code="MP-BULK-NONE", name="Тверь", marketplace="ozon")
+    db.session.add(marketplace)
+    db.session.commit()
+
+    response = client_logged_in.post(
+        "/warehouses/movement-box-limit/bulk",
+        data={"movement_box_limit": "50"},
+        follow_redirects=True,
+    )
+
+    assert "Отметьте хотя бы один склад маркетплейса" in response.get_data(as_text=True)
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 20
+
+
 def test_regular_warehouse_movement_has_no_box_limit(db, client_logged_in):
     sender = Warehouse(code="S-NOLIMIT", name="Склад отправитель")
     target = Warehouse(code="T-NOLIMIT", name="Обычный склад")

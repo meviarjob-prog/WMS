@@ -379,6 +379,42 @@ def update_movement_box_limit(warehouse_id):
     return redirect(url_for("warehouses.list_warehouses"))
 
 
+@bp.route("/movement-box-limit/bulk", methods=["POST"])
+def bulk_update_movement_box_limit():
+    """Устанавливает единый лимит для отмеченных складов маркетплейсов."""
+    if not current_user.is_admin:
+        flash("Настраивать лимит коробов может только администратор", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    raw_value = request.form.get("movement_box_limit", "").strip()
+    try:
+        limit = int(raw_value)
+    except (TypeError, ValueError):
+        limit = 0
+    if not 1 <= limit <= 1000:
+        flash("Максимальное количество коробов должно быть от 1 до 1000", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    warehouse_ids = []
+    for raw_id in request.form.getlist("warehouse_ids"):
+        try:
+            warehouse_ids.append(int(raw_id))
+        except (TypeError, ValueError):
+            continue
+    warehouses = Warehouse.query.filter(
+        Warehouse.id.in_(warehouse_ids), Warehouse.marketplace.isnot(None)
+    ).all() if warehouse_ids else []
+    if not warehouses:
+        flash("Отметьте хотя бы один склад маркетплейса", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    for warehouse in warehouses:
+        warehouse.movement_box_limit = limit
+    db.session.commit()
+    flash(f"Лимит {limit} коробов установлен для складов: {len(warehouses)}", "success")
+    return redirect(url_for("warehouses.list_warehouses"))
+
+
 @bp.route("/<int:warehouse_id>/cells")
 def cells(warehouse_id):
     wh = Warehouse.query.get_or_404(warehouse_id)
