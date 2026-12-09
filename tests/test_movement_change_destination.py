@@ -12,7 +12,10 @@ from wms.models import (
 def _setup(n_boxes=2, status="draft"):
     sender = Warehouse(code="WH-CD0", name="Основной")
     wb = Warehouse(code="WH-CD1", name="ВБ: Коледино", marketplace="wb", marketplace_city="Коледино")
-    ozon = Warehouse(code="WH-CD2", name="ОЗОН: Тверь", marketplace="ozon", marketplace_city="Тверь")
+    ozon = Warehouse(
+        code="WH-CD2", name="ОЗОН: Тверь", marketplace="ozon",
+        marketplace_city="Тверь", movement_box_limit=30,
+    )
     db.session.add_all([sender, wb, ozon])
     db.session.commit()
     item = Nomenclature(sku="CD-1", barcode="CD0001", name="Шапка", unit="шт")
@@ -104,6 +107,18 @@ def test_split_draft_marks_full_chunks_as_collected(db, client_logged_in):
     _change(client_logged_in, [doc.id], ozon.id)
     docs = MovementDocument.query.order_by(MovementDocument.id).all()
     assert [(d.lines.count(), d.status) for d in docs] == [(30, "collected"), (15, "draft")]
+
+
+def test_change_destination_uses_configured_warehouse_limit(db, client_logged_in):
+    doc, sender, wb, ozon, boxes = _setup(n_boxes=17)
+    ozon.movement_box_limit = 7
+    db.session.commit()
+
+    _change(client_logged_in, [doc.id], ozon.id)
+
+    docs = MovementDocument.query.order_by(MovementDocument.id).all()
+    assert [d.lines.count() for d in docs] == [7, 7, 3]
+    assert [(d.status) for d in docs] == ["collected", "collected", "draft"]
 
 
 def test_big_document_synced_to_1c_is_not_split(db, client_logged_in):

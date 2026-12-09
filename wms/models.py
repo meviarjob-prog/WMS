@@ -324,11 +324,20 @@ class Warehouse(db.Model):
     # используется общий запасной склад (см.
     # integration_1c.FULFILLMENT_WAREHOUSE_NAME).
     fulfillment_1c_name = db.Column(db.String(200), nullable=True)
+    # Максимальное количество коробов в одном перемещении на этот склад
+    # маркетплейса. У обычных физических складов не используется. Для
+    # старых записей NULL означает стандартный лимит 20 коробов.
+    movement_box_limit = db.Column(db.Integer, nullable=True, default=20)
 
     cells = db.relationship("Cell", backref="warehouse", lazy="dynamic")
 
     def marketplace_label(self):
         return {"ozon": "ОЗОН", "wb": "ВБ"}.get(self.marketplace, "")
+
+    def effective_movement_box_limit(self):
+        if not self.marketplace:
+            return None
+        return self.movement_box_limit if self.movement_box_limit and self.movement_box_limit > 0 else 20
 
     def __repr__(self):
         return f"<Warehouse {self.code}>"

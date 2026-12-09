@@ -57,10 +57,11 @@ from ..utils.waybill_pdf import build_movement_waybills_pdf
 
 bp = Blueprint("movement", __name__)
 MOVEMENTS_PAGE_SIZE = 200
-# Перемещение на склад маркетплейса завершается автоматически, как только в
-# нем набралось столько коробов; следующий короб уходит в новое перемещение
-# на тот же склад. Для перемещений между обычными складами лимита нет.
-MOVEMENT_AUTO_COMPLETE_BOXES = 20
+
+
+def _movement_box_limit(warehouse):
+    """Настроенный лимит назначения; у обычного склада лимита нет."""
+    return warehouse.effective_movement_box_limit()
 
 
 def _fulfillment_owns(doc):
@@ -619,7 +620,7 @@ def change_destination():
     физически уезжают на новый склад; запомненное сопоставление ГМ Ozon
     сбрасывается (оно относилось к старой поставке); при смене WB ↔ Ozon
     сбрасывается номер заявки на МП (он выдан другим маркетплейсом); в
-    Ozon-документе не больше 30 коробов. Документы, уже выгруженные в 1С,
+    документе на склад маркетплейса не больше настроенного лимита. Документы, уже выгруженные в 1С,
     там автоматически не поправятся — об этом говорим в сообщении."""
     if not current_user.is_main_admin():
         flash("Менять склад назначения может только пользователь «Администратор»", "danger")
@@ -651,17 +652,18 @@ def change_destination():
             continue
         all_lines = doc.lines.order_by(MovementLine.id.asc()).all()
         line_count = len(all_lines)
-        # В Ozon-перемещении не больше 30 коробов — документ побольше
-        # дробим на несколько по 30 (первый остается за исходным номером).
+        # Перемещение на маркетплейс не должно превышать настроенный лимит —
+        # документ побольше дробим (первый остается за исходным номером).
         chunks = [all_lines]
-        if new_warehouse.marketplace == "ozon" and line_count > 30:
+        box_limit = _movement_box_limit(new_warehouse)
+        if box_limit and line_count > box_limit:
             if doc.synced_to_1c_at is not None:
                 skipped.append(
                     f"{doc.number} ({line_count} коробов, уже выгружен в 1С — дробить нельзя, "
                     "в 1С уйдут дубли; сначала разбейте вручную)"
                 )
                 continue
-            chunks = [all_lines[i:i + 30] for i in range(0, line_count, 30)]
+            chunks = [all_lines[i:i + box_limit] for i in range(0, line_count, box_limit)]
 
         old_warehouse = doc.to_warehouse
         if doc.status == "completed":
@@ -673,8 +675,8 @@ def change_destination():
                     box.cell_id = None
                     box.zone_id = None
                     box.status = "open"
-        elif new_warehouse.marketplace == "ozon":
-            if len(chunks[0]) >= 30:
+        elif box_limit:
+            if len(chunks[0]) >= box_limit:
                 doc.status = "collected"
         elif doc.status == "collected":
             doc.status = "draft"
@@ -694,7 +696,7 @@ def change_destination():
                 to_warehouse_id=new_warehouse.id,
                 created_by_id=doc.created_by_id,
                 created_at=doc.created_at,
-                status=doc.status if doc.status == "completed" else ("collected" if len(chunk) >= 30 else "draft"),
+                status=doc.status if doc.status == "completed" else ("collected" if len(chunk) >= box_limit else "draft"),
                 completed_at=doc.completed_at,
                 shipped_at=doc.shipped_at,
                 delivery_slot_date=doc.delivery_slot_date,
@@ -766,6 +768,17 @@ def merge_documents():
         flash(
             "Выбранные документы ведут на разные маршруты — объединять можно только "
             "документы с одинаковым складом-отправителем и складом назначения",
+            "danger",
+        )
+        return redirect(url_for("movement.list_documents"))
+
+    destination = Warehouse.query.get(next(iter(to_ids)))
+    box_limit = _movement_box_limit(destination)
+    unique_box_count = len({line.box_id for doc in docs for line in doc.lines})
+    if box_limit and unique_box_count > box_limit:
+        flash(
+            f"Объединить нельзя: получится {unique_box_count} коробов, "
+            f"а для склада «{destination.name}» установлен максимум {box_limit}",
             "danger",
         )
         return redirect(url_for("movement.list_documents"))
@@ -968,6 +981,7 @@ def route_box_add():
     # получали бы разные документы вместо одного общего (см. также
     # new_document, где этот же поиск сделан без owned_query).
     doc = _open_draft_for_route(box.warehouse_id, to_warehouse_id, current_user.id)
+    box_limit = _movement_box_limit(to_warehouse)
 
     if doc.lines.filter_by(box_id=box.id).first():
         flash(f"Короб {box.box_number} уже в списке перемещения {doc.number}", "warning")
@@ -999,7 +1013,7 @@ def route_box_add():
         f"Короб {box.box_number} добавлен в перемещение {doc.number} на «{to_warehouse.name}». "
         f"Содержимое: {contents}"
         + (
-            f" В перемещении {MOVEMENT_AUTO_COMPLETE_BOXES} коробов — сборка завершена автоматически, "
+            f" В перемещении {box_limit} коробов — сборка завершена автоматически, "
             "следующий короб на этот склад попадет в новое перемещение."
             if auto_completed else ""
         ),
@@ -1231,8 +1245,12 @@ def flag_movement_dirty_for_box(box_id):
 def add_box(doc_id):
     doc = MovementDocument.query.get_or_404(doc_id)
     redirected_from = None
-    if doc.status == "collected":
-        # Документ уже собран полностью — короб уходит в черновик на тот же склад.
+    initial_limit = _movement_box_limit(doc.to_warehouse)
+    if doc.status == "collected" or (
+        doc.status == "draft" and initial_limit and doc.lines.count() >= initial_limit
+    ):
+        # Документ уже собран полностью либо достиг нового (уменьшенного)
+        # лимита — короб уходит в другой черновик на тот же склад.
         redirected_from = doc.number
         doc = _open_draft_for_route(doc.from_warehouse_id, doc.to_warehouse_id, current_user.id)
     editing_after_completion = doc.status not in ("draft", "collected")
@@ -1261,6 +1279,15 @@ def add_box(doc_id):
     conflict = _find_conflicting_movement_line(box, exclude_doc_id=doc.id)
     if conflict:
         flash(_conflict_message(box, conflict), "danger")
+        return redirect(url_for("movement.detail", doc_id=doc.id))
+
+    box_limit = _movement_box_limit(doc.to_warehouse)
+    if editing_after_completion and box_limit and doc.lines.count() >= box_limit:
+        flash(
+            f"Короб добавить нельзя: для склада «{doc.to_warehouse.name}» "
+            f"установлен максимум {box_limit} коробов в перемещении",
+            "danger",
+        )
         return redirect(url_for("movement.detail", doc_id=doc.id))
 
     _create_movement_line(doc, box)
@@ -1299,7 +1326,7 @@ def add_box(doc_id):
         next_doc = _open_draft_for_route(doc.from_warehouse_id, doc.to_warehouse_id, current_user.id)
         db.session.commit()
         flash(
-            f"Короб {box.box_number} добавлен. В перемещении {doc.number} {MOVEMENT_AUTO_COMPLETE_BOXES} коробов — "
+            f"Короб {box.box_number} добавлен. В перемещении {doc.number} {box_limit} коробов — "
             f"сборка завершена автоматически. Продолжайте сканировать в новое перемещение {next_doc.number} "
             f"на «{doc.to_warehouse.name}».",
             "success",
@@ -1372,8 +1399,9 @@ def split_document(doc_id):
     for line in lines:
         line.document_id = new_doc.id
 
-    doc.status = "collected" if doc.to_warehouse.marketplace == "ozon" and doc.lines.count() >= 30 else "draft"
-    new_doc.status = "collected" if doc.to_warehouse.marketplace == "ozon" and len(lines) >= 30 else "draft"
+    box_limit = _movement_box_limit(doc.to_warehouse)
+    doc.status = "collected" if box_limit and doc.lines.count() >= box_limit else "draft"
+    new_doc.status = "collected" if box_limit and len(lines) >= box_limit else "draft"
     db.session.commit()
     flash(f"Создано отдельное перемещение {new_doc.number}: {len(lines)} короб(ов)", "success")
     return redirect(url_for("movement.detail", doc_id=new_doc.id))
@@ -1487,10 +1515,11 @@ def _auto_complete_if_full(doc):
     Между обычными складами количество коробов не ограничено. Возвращает
     True, если документ завершен.
     """
+    box_limit = _movement_box_limit(doc.to_warehouse)
     if (
-        doc.to_warehouse.marketplace
+        box_limit
         and doc.status in ("draft", "collected")
-        and doc.lines.count() >= MOVEMENT_AUTO_COMPLETE_BOXES
+        and doc.lines.count() >= box_limit
     ):
         _complete_document(doc)
         return True
@@ -1499,12 +1528,18 @@ def _auto_complete_if_full(doc):
 
 def _open_draft_for_route(from_warehouse_id, to_warehouse_id, created_by_id):
     """Черновик на маршрут: существующий (кем бы ни был начат) или новый."""
-    doc = (
+    candidates = (
         MovementDocument.query.filter_by(
             from_warehouse_id=from_warehouse_id, to_warehouse_id=to_warehouse_id, status="draft"
         )
         .order_by(MovementDocument.created_at.desc())
-        .first()
+        .all()
+    )
+    destination = Warehouse.query.get(to_warehouse_id)
+    box_limit = _movement_box_limit(destination)
+    doc = next(
+        (candidate for candidate in candidates if not box_limit or candidate.lines.count() < box_limit),
+        None,
     )
     if doc is None:
         doc = MovementDocument(
@@ -1527,6 +1562,15 @@ def complete(doc_id):
 
     if doc.lines.count() == 0:
         flash("В списке нет коробов", "danger")
+        return redirect(url_for("movement.detail", doc_id=doc.id))
+
+    box_limit = _movement_box_limit(doc.to_warehouse)
+    if box_limit and doc.lines.count() > box_limit:
+        flash(
+            f"В перемещении {doc.lines.count()} коробов, а для склада "
+            f"«{doc.to_warehouse.name}» установлен максимум {box_limit}. Разделите документ.",
+            "danger",
+        )
         return redirect(url_for("movement.detail", doc_id=doc.id))
 
     _complete_document(doc)

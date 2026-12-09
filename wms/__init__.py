@@ -117,6 +117,15 @@ def _ensure_columns():
                         "[schema] warehouses.fulfillment_1c_name заполнен известными "
                         "складами 1С по городу"
                     )
+                if table.name == "warehouses" and column.name == "movement_box_limit":
+                    with db.engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "UPDATE warehouses SET movement_box_limit = 20 "
+                                "WHERE marketplace IS NOT NULL AND movement_box_limit IS NULL"
+                            )
+                        )
+                    print("[schema] warehouses.movement_box_limit заполнен для складов маркетплейсов")
                 if table.name == "boxes" and column.name == "warehouse_arrived_at":
                     # Точный момент переезда короба на текущий склад для уже
                     # существующих коробов неизвестен — created_at ближайшая

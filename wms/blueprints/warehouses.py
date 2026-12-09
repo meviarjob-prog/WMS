@@ -102,6 +102,10 @@ def _merge_marketplace_warehouse(primary, duplicate):
         primary.recipient_info = duplicate.recipient_info
     if not primary.fulfillment_1c_name and duplicate.fulfillment_1c_name:
         primary.fulfillment_1c_name = duplicate.fulfillment_1c_name
+    if duplicate.movement_box_limit and (
+        not primary.movement_box_limit or primary.movement_box_limit == 20
+    ):
+        primary.movement_box_limit = duplicate.movement_box_limit
     primary.is_active = primary.is_active or duplicate.is_active
 
     # Агрегаты с уникальностью по складу нельзя переносить простым UPDATE.
@@ -345,6 +349,33 @@ def update_fulfillment_1c_name(warehouse_id):
         flash(f"Склад 1С для «{wh.name}» очищен — в 1С уйдет название склада из WMS", "success")
     else:
         flash(f"Склад 1С для «{wh.name}» очищен — будет использован общий запасной склад", "success")
+    return redirect(url_for("warehouses.list_warehouses"))
+
+
+@bp.route("/<int:warehouse_id>/movement-box-limit", methods=["POST"])
+def update_movement_box_limit(warehouse_id):
+    """Лимит коробов задается отдельно для каждого склада маркетплейса."""
+    if not current_user.is_admin:
+        flash("Настраивать лимит коробов может только администратор", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    wh = Warehouse.query.get_or_404(warehouse_id)
+    if not wh.marketplace:
+        flash("Лимит коробов применяется только к складам маркетплейсов", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    raw_value = request.form.get("movement_box_limit", "").strip()
+    try:
+        limit = int(raw_value)
+    except (TypeError, ValueError):
+        limit = 0
+    if not 1 <= limit <= 1000:
+        flash("Максимальное количество коробов должно быть от 1 до 1000", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    wh.movement_box_limit = limit
+    db.session.commit()
+    flash(f"Для «{wh.marketplace_label()} · {wh.name}» установлен лимит: {limit} коробов", "success")
     return redirect(url_for("warehouses.list_warehouses"))
 
 

@@ -147,6 +147,70 @@ def test_twentieth_box_in_document_page_opens_new_document_same_city(db, client_
     assert second.lines.count() == 1
 
 
+def test_configured_third_box_completes_marketplace_movement(db, client_logged_in):
+    sender = Warehouse(code="S-LIM3", name="Основной")
+    target = Warehouse(
+        code="MP-LIM3", name="Коледино", marketplace="wb", movement_box_limit=3
+    )
+    db.session.add_all([sender, target])
+    db.session.commit()
+    boxes = [Box(box_number=f"LIM3-{i}", warehouse_id=sender.id) for i in range(4)]
+    db.session.add_all(boxes)
+    db.session.commit()
+
+    for box in boxes:
+        client_logged_in.post(
+            "/movement/route-box/add",
+            data={"box_id": box.id, "to_warehouse_id": target.id},
+        )
+
+    docs = MovementDocument.query.order_by(MovementDocument.id).all()
+    assert [(doc.status, doc.lines.count()) for doc in docs] == [
+        ("completed", 3),
+        ("draft", 1),
+    ]
+
+
+def test_admin_configures_marketplace_movement_box_limit(db, client_logged_in):
+    marketplace = Warehouse(code="MP-SET-LIM", name="Казань", marketplace="ozon")
+    own = Warehouse(code="OWN-SET-LIM", name="Основной")
+    db.session.add_all([marketplace, own])
+    db.session.commit()
+
+    html = client_logged_in.get("/warehouses/").get_data(as_text=True)
+    assert f"/warehouses/{marketplace.id}/movement-box-limit" in html
+    assert f"/warehouses/{own.id}/movement-box-limit" not in html
+
+    response = client_logged_in.post(
+        f"/warehouses/{marketplace.id}/movement-box-limit",
+        data={"movement_box_limit": "37"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 37
+
+    client_logged_in.post(
+        f"/warehouses/{marketplace.id}/movement-box-limit",
+        data={"movement_box_limit": "0"},
+    )
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 37
+
+
+def test_regular_user_cannot_change_movement_box_limit(db, client):
+    marketplace = Warehouse(code="MP-LIM-RIGHTS", name="Тверь", marketplace="ozon")
+    db.session.add(marketplace)
+    db.session.commit()
+    worker = _staff("limit-worker")
+    _login(client, worker)
+
+    client.post(
+        f"/warehouses/{marketplace.id}/movement-box-limit",
+        data={"movement_box_limit": "5"},
+    )
+
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 20
+
+
 def test_regular_warehouse_movement_has_no_box_limit(db, client_logged_in):
     sender = Warehouse(code="S-NOLIMIT", name="Склад отправитель")
     target = Warehouse(code="T-NOLIMIT", name="Обычный склад")

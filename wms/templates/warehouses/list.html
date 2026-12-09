@@ -113,6 +113,31 @@
   </div>
 </div>
 
+{% if current_user.is_admin %}
+<div class="card p-3 mt-4">
+  <h5>Максимальное количество коробов в перемещении</h5>
+  <p class="text-muted small">Настраивается отдельно для каждого склада маркетплейса. При достижении лимита перемещение завершается, а следующий короб попадёт в новый документ.</p>
+  <table class="table table-sm table-mobile-compact mb-0">
+    <thead><tr><th>Склад маркетплейса</th><th>Макс. коробов</th></tr></thead>
+    <tbody>
+    {% for wh in fulfillment_warehouses %}
+      <tr>
+        <td><span class="badge bg-secondary">{{ wh.marketplace_label() }}</span> {{ wh.name }}</td>
+        <td style="max-width:260px">
+          <form method="post" action="{{ url_for('warehouses.update_movement_box_limit', warehouse_id=wh.id) }}" class="d-flex gap-1">
+            <input type="number" name="movement_box_limit" value="{{ wh.effective_movement_box_limit() }}" min="1" max="1000" step="1" class="form-control form-control-sm" required aria-label="Максимальное количество коробов">
+            <button type="submit" class="btn btn-sm btn-outline-secondary">Сохранить</button>
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="2" class="text-muted">Складов маркетплейсов ещё нет</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
 {% if current_user.can_manage_warehouse_mapping() %}
 {% set hint_fulfillment_1c = "Сопоставление задается отдельно для каждого склада. Для склада-города маркетплейса пустое поле использует общий запасной склад 1С, для собственного склада — его название из WMS." %}
 <div class="card p-3 mt-4">
