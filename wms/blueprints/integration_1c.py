@@ -79,6 +79,7 @@ def _to_warehouse_name_for_1c(doc):
 API_1C_PUBLIC_ENDPOINTS = {
     "integration_1c.export",
     "integration_1c.stock",
+    "integration_1c.movements_in_transit",
     "integration_1c.export_confirm",
     "integration_1c.reconciliation",
 }
@@ -633,6 +634,84 @@ def stock():
             "lines": lines,
         }
     )
+
+
+@bp.route("/api/movements-in-transit")
+def movements_in_transit():
+    """Перемещения на склады маркетплейсов, еще не принятые там: собранные
+    (короба по WMS уже числятся на складе-городе МП, поэтому в /api/stock их
+    нет) — с этапом «waiting» (ждет заявки на МП / ожидает транспорт: товар
+    физически еще у нас) или «in_transit» («В пути»: транспорт забрал, см.
+    MovementDocument.transit_status_label). Состав — по коробам документа,
+    как total_item_qty. Перемещения между нашими складами сюда не входят — их
+    короба уже в остатке склада назначения.
+
+    Только чтение, токен обмена с 1С. ?days=N — документы, собранные за
+    последние N дней (по умолчанию 120), чтобы старые незакрытые приемкой
+    документы не висели вечно. Нужен Woronka («Товарный баланс»: «в поставках
+    до WB/Ozon»)."""
+    if not _check_token():
+        return jsonify({"ok": False, "error": "Неверный или отсутствующий токен"}), 401
+    from ..models import BoxItem, MovementLine, Nomenclature, Warehouse
+
+    try:
+        days = max(1, min(int(request.args.get("days", 120)), 730))
+    except ValueError:
+        days = 120
+    since = datetime.utcnow() - timedelta(days=days)
+    docs = (
+        MovementDocument.query.join(Warehouse, MovementDocument.to_warehouse_id == Warehouse.id)
+        .filter(
+            MovementDocument.status == "completed",
+            MovementDocument.received_at.is_(None),
+            Warehouse.marketplace.isnot(None),
+            db.func.coalesce(MovementDocument.completed_at, MovementDocument.created_at) >= since,
+        )
+        .order_by(MovementDocument.id)
+        .all()
+    )
+    qty_by_doc = {}
+    if docs:
+        rows = (
+            db.session.query(MovementLine.document_id, BoxItem.nomenclature_id, func.sum(BoxItem.qty))
+            .join(BoxItem, BoxItem.box_id == MovementLine.box_id)
+            .filter(MovementLine.document_id.in_([d.id for d in docs]))
+            .group_by(MovementLine.document_id, BoxItem.nomenclature_id)
+            .all()
+        )
+        for doc_id, nid, q in rows:
+            qty_by_doc.setdefault(doc_id, {})[nid] = (q or 0)
+    item_ids = {nid for by in qty_by_doc.values() for nid in by}
+    items = {i.id: i for i in Nomenclature.query.filter(Nomenclature.id.in_(item_ids)).all()} if item_ids else {}
+
+    def iso(value):
+        return value.isoformat(timespec="seconds") + "Z" if value else None
+
+    documents = []
+    for doc in docs:
+        lines = []
+        for nid, q in sorted(qty_by_doc.get(doc.id, {}).items()):
+            item = items.get(nid)
+            if item is None or not q:
+                continue
+            lines.append({"barcode": item.barcode, "barcode2": item.barcode2, "sku": item.sku,
+                          "name": item.name, "qty": float(q)})
+        documents.append(
+            {
+                "number": doc.number,
+                "stage": "in_transit" if doc.shipped_at is not None else "waiting",
+                "status": doc.transit_status_label(),
+                "marketplace": doc.to_warehouse.marketplace,
+                "from_warehouse": doc.from_warehouse.name,
+                "to_warehouse": doc.to_warehouse.name,
+                "request_number": doc.marketplace_request_number,
+                "completed_at": iso(doc.completed_at),
+                "shipped_at": iso(doc.shipped_at),
+                "delivery_slot_date": doc.delivery_slot_date.isoformat() if doc.delivery_slot_date else None,
+                "lines": lines,
+            }
+        )
+    return jsonify({"ok": True, "at": iso(datetime.utcnow()), "days": days, "documents": documents})
 
 
 @bp.route("/api/export")
