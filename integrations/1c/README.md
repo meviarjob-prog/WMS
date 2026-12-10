@@ -456,3 +456,29 @@ GET /integrations/1c/api/stock
              "name": "Свитер 44-48", "size": "44-48", "warehouse": "Основной", "qty": 17.0}]
 }
 ```
+
+
+### Перемещения на маркетплейсы, еще не принятые там
+
+```
+GET /integrations/1c/api/movements-in-transit?days=120
+Заголовок:  X-1C-Token: <токен>
+```
+
+Только чтение. Завершенные перемещения на склады-города WB/Ozon без отметки
+«Принято на МП», собранные за последние `days` дней (по умолчанию 120):
+- `stage: "waiting"` — ждет заявки на МП или транспорт: товар физически еще
+  на нашем складе (`from_warehouse`), хотя короба по WMS уже числятся на
+  складе-городе и в `/api/stock` не входят;
+- `stage: "in_transit"` — «В пути»: транспорт забрал (`shipped_at`).
+
+Состав — по коробам документа. Перемещения между нашими складами не входят.
+Берет Woronka («Товарный баланс»: «в поставках до WB/Ozon»).
+
+```json
+{"ok": true, "at": "2026-12-09T19:40:00Z", "days": 120, "documents": [
+  {"number": "PER-002300", "stage": "in_transit", "status": "В пути", "marketplace": "wb",
+   "from_warehouse": "Склад №2 (Шоссейная 167)", "to_warehouse": "ВБ: Санкт-Петербург",
+   "request_number": "42411432", "completed_at": "…", "shipped_at": "…", "delivery_slot_date": "2026-12-15",
+   "lines": [{"barcode": "2000595128019", "barcode2": null, "sku": "…", "name": "…", "qty": 30.0}]}]}
+```
