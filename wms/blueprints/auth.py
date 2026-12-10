@@ -1,6 +1,8 @@
+import hashlib
+import hmac
 import secrets
 
-from flask import Blueprint, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 
 from ..extensions import db
@@ -8,6 +10,15 @@ from ..models import AppSetting, FULFILLMENT_SECTIONS, MVB_ROLES, SECTIONS, User
 
 bp = Blueprint("auth", __name__)
 NEW_YEAR_THEME_KEY = "new_year_theme_enabled"
+PASSWORDLESS_LOGIN_KEY_PREFIX = "passwordless_login_"
+
+
+def _passwordless_login_key(user_id):
+    return f"{PASSWORDLESS_LOGIN_KEY_PREFIX}{user_id}"
+
+
+def _passwordless_token_digest(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -33,6 +44,34 @@ def login():
     session["session_version"] = user.session_version or 0
     next_url = request.args.get("next")
     return redirect(next_url or url_for("main.index"))
+
+
+@bp.route("/login/passwordless/<int:user_id>/<token>")
+def passwordless_login(user_id, token):
+    """Вход по персональной секретной ссылке без ввода пароля.
+
+    В базе хранится только SHA-256 токена, поэтому из резервной копии БД
+    нельзя получить рабочую ссылку. Ссылка действует только для активной
+    учетной записи основной WMS; ее можно перевыпустить или отключить в
+    настройках пользователей.
+    """
+    user = db.session.get(User, user_id)
+    setting = db.session.get(AppSetting, _passwordless_login_key(user_id))
+    valid = (
+        user is not None
+        and user.is_active_user
+        and not user.is_mvb_user()
+        and setting is not None
+        and bool(setting.value)
+        and hmac.compare_digest(setting.value, _passwordless_token_digest(token))
+    )
+    if not valid:
+        flash("Ссылка для входа недействительна или отключена", "danger")
+        return redirect(url_for("auth.login"))
+
+    login_user(user, remember=True)
+    session["session_version"] = user.session_version or 0
+    return redirect(url_for("main.index"))
 
 
 @bp.route("/logout", methods=["POST"])
@@ -68,6 +107,13 @@ def users():
         .order_by(User.username).all()
     )
     warehouses = Warehouse.query.order_by(Warehouse.code).all()
+    passwordless_user_ids = {
+        int(row.key.removeprefix(PASSWORDLESS_LOGIN_KEY_PREFIX))
+        for row in AppSetting.query.filter(
+            AppSetting.key.like(f"{PASSWORDLESS_LOGIN_KEY_PREFIX}%")
+        ).all()
+        if row.key.removeprefix(PASSWORDLESS_LOGIN_KEY_PREFIX).isdigit() and row.value
+    }
 
     return render_template(
         "auth/users.html",
@@ -75,7 +121,50 @@ def users():
         sections=SECTIONS,
         warehouses=warehouses,
         shipping_label_sender=get_shipping_label_sender_override(),
+        passwordless_user_ids=passwordless_user_ids,
+        generated_passwordless_login=session.pop("generated_passwordless_login", None),
     )
+
+
+@bp.route("/users/<int:user_id>/passwordless-login", methods=["POST"])
+@login_required
+def update_passwordless_login(user_id):
+    """Создает новую либо отключает существующую ссылку входа без пароля."""
+    if not _require_admin():
+        return redirect(url_for("main.index"))
+
+    user = User.query.get_or_404(user_id)
+    if user.is_mvb_user():
+        flash("Для пользователей МВБ используется отдельная страница входа", "danger")
+        return redirect(url_for("auth.users"))
+
+    key = _passwordless_login_key(user.id)
+    setting = db.session.get(AppSetting, key)
+    if request.form.get("action") == "revoke":
+        if setting is not None:
+            db.session.delete(setting)
+            db.session.commit()
+        flash(f"Вход без пароля для «{user.username}» отключен", "success")
+        return redirect(url_for("auth.users"))
+
+    token = secrets.token_urlsafe(32)
+    if setting is None:
+        setting = AppSetting(key=key)
+        db.session.add(setting)
+    setting.value = _passwordless_token_digest(token)
+    db.session.commit()
+
+    path = url_for("auth.passwordless_login", user_id=user.id, token=token)
+    public_url = current_app.config.get("WMS_PUBLIC_URL", "").rstrip("/")
+    session["generated_passwordless_login"] = {
+        "user_id": user.id,
+        "username": user.username,
+        "url": f"{public_url}{path}" if public_url else url_for(
+            "auth.passwordless_login", user_id=user.id, token=token, _external=True
+        ),
+    }
+    flash(f"Новая ссылка для «{user.username}» создана; прежняя ссылка отключена", "success")
+    return redirect(url_for("auth.users"))
 
 
 @bp.route("/settings/new-year-theme", methods=["POST"])

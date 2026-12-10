@@ -1528,6 +1528,8 @@ def test_cities_with_prices_and_destinations(db, client):
     client.post("/mvb/prices", data={"kind": "sc", "min_boxes": "1", "price_per_box": "300", "city_id": str(kazan.id)})
     page = client.get("/mvb/prices").get_data(as_text=True)
     assert "Города и прайс отправки" in page and "Пункты назначения" in page
+    assert 'data-testid="city-price-rows"' in page
+    assert page.count('data-city-id="') == 3  # один компактный ряд на город
     assert MvbPriceTier.price_for("sc", 5, kazan.id) == 300
     assert MvbPriceTier.price_for("sc", 5, MvbCity.find("Москва").id) == 100
 

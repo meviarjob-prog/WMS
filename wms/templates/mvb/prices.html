@@ -45,27 +45,63 @@
     <input name="name" class="form-control w-auto" placeholder="Город *" required style="min-width:200px">
     <button class="btn btn-success">+ Город</button>
   </form>
-  <div class="row g-3">
-    {% for c in cities %}
-    <div class="col-lg-6">
-      <div class="border rounded p-2 h-100 {{ '' if c.is_active else 'bg-light text-muted' }}">
-        <div class="d-flex flex-wrap gap-2 mb-2">
-          <form method="post" class="d-flex gap-2 flex-grow-1">
-            <input type="hidden" name="action" value="city_save"><input type="hidden" name="city_id" value="{{ c.id }}">
-            <input name="name" class="form-control form-control-sm fw-bold" value="{{ c.name }}" style="max-width:220px">
-            <button class="btn btn-sm btn-outline-primary">Сохранить</button>
-          </form>
-          <form method="post">
-            <input type="hidden" name="action" value="city_toggle"><input type="hidden" name="city_id" value="{{ c.id }}">
-            <button class="btn btn-sm btn-outline-secondary">{{ 'Скрыть' if c.is_active else 'Вернуть' }}</button>
-          </form>
-        </div>
-        {% call tier_table('sc', city_tiers[c.id], c.id) %}Своего прайса нет — считается по общему{% endcall %}
-      </div>
-    </div>
-    {% else %}
-    <div class="col-12 text-muted">Городов пока нет.</div>
-    {% endfor %}
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0" data-testid="city-price-rows">
+      <thead>
+        <tr><th style="min-width:210px">Город</th><th style="min-width:430px">Ступени: от коробов → руб. за короб</th><th style="min-width:305px">Добавить ступень</th><th></th></tr>
+      </thead>
+      <tbody>
+      {% for c in cities %}
+        <tr class="{{ '' if c.is_active else 'table-light text-muted' }}" data-city-id="{{ c.id }}">
+          <td>
+            <form method="post" class="d-flex gap-1">
+              <input type="hidden" name="action" value="city_save"><input type="hidden" name="city_id" value="{{ c.id }}">
+              <input name="name" class="form-control form-control-sm fw-bold" value="{{ c.name }}">
+              <button class="btn btn-sm btn-outline-primary" title="Сохранить город">✓</button>
+            </form>
+          </td>
+          <td>
+            <div class="d-flex flex-wrap gap-2">
+            {% for t in city_tiers[c.id] %}
+              <div class="d-inline-flex gap-1 align-items-center border rounded p-1 bg-white">
+                <form method="post" class="d-inline-flex gap-1 align-items-center">
+                  <input type="hidden" name="tier_id" value="{{ t.id }}"><input type="hidden" name="kind" value="sc"><input type="hidden" name="city_id" value="{{ c.id }}">
+                  <span class="small text-muted">от</span>
+                  <input name="min_boxes" type="number" min="1" class="form-control form-control-sm" value="{{ t.min_boxes }}" style="width:65px" aria-label="От коробов">
+                  <span class="small">→</span>
+                  <input name="price_per_box" class="form-control form-control-sm" value="{{ '%g'|format(t.price_per_box) }}" style="width:82px" aria-label="Цена за короб">
+                  <button class="btn btn-sm btn-outline-primary" title="Сохранить ступень">✓</button>
+                </form>
+                <form method="post">
+                  <input type="hidden" name="tier_id" value="{{ t.id }}"><input type="hidden" name="action" value="delete">
+                  <button class="btn btn-sm btn-outline-danger" title="Удалить ступень">✕</button>
+                </form>
+              </div>
+            {% else %}
+              <span class="small text-muted">Своего прайса нет — используется общий</span>
+            {% endfor %}
+            </div>
+          </td>
+          <td>
+            <form method="post" class="d-flex gap-1 align-items-center">
+              <input type="hidden" name="kind" value="sc"><input type="hidden" name="city_id" value="{{ c.id }}">
+              <input name="min_boxes" type="number" min="1" class="form-control form-control-sm" placeholder="от, кор." style="width:85px" required>
+              <input name="price_per_box" class="form-control form-control-sm" placeholder="руб./кор." style="width:100px" required>
+              <button class="btn btn-sm btn-success text-nowrap">+ Ступень</button>
+            </form>
+          </td>
+          <td class="text-nowrap text-end">
+            <form method="post" class="d-inline">
+              <input type="hidden" name="action" value="city_toggle"><input type="hidden" name="city_id" value="{{ c.id }}">
+              <button class="btn btn-sm btn-outline-secondary">{{ 'Скрыть' if c.is_active else 'Вернуть' }}</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="text-muted">Городов пока нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
   </div>
 </div>
 

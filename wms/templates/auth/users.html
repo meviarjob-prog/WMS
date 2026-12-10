@@ -58,6 +58,16 @@
 </div>
 
 <h5 class="mb-3">Пользователи</h5>
+{% if generated_passwordless_login %}
+<div class="alert alert-warning mb-3" style="max-width:1100px">
+  <div class="fw-semibold mb-1">Секретная ссылка для «{{ generated_passwordless_login.username }}»</div>
+  <div class="small mb-2">Скопируйте и передайте её пользователю безопасным способом. Ссылка даёт вход без пароля с правами этой учетной записи.</div>
+  <div class="input-group">
+    <input id="passwordlessLoginUrl" class="form-control" value="{{ generated_passwordless_login.url }}" readonly>
+    <button type="button" class="btn btn-outline-secondary" onclick="navigator.clipboard.writeText(document.getElementById('passwordlessLoginUrl').value); this.textContent='Скопировано'">Копировать</button>
+  </div>
+</div>
+{% endif %}
 <div class="row g-4 mb-5">
   <div class="col-md-4">
     <div class="card p-3">
@@ -252,6 +262,19 @@
                   {{ 'Завершить другие сессии' if u.id == current_user.id else 'Завершить сессии' }}
                 </button>
               </form>
+              <form method="post" action="{{ url_for('auth.update_passwordless_login', user_id=u.id) }}" class="d-inline"
+                    onsubmit="return confirm('{{ 'Перевыпустить ссылку входа без пароля? Старая ссылка перестанет работать.' if u.id in passwordless_user_ids else 'Создать секретную ссылку входа без пароля?' }}');">
+                <button type="submit" class="btn btn-sm {{ 'btn-outline-primary' if u.id in passwordless_user_ids else 'btn-outline-secondary' }}">
+                  {{ 'Перевыпустить ссылку' if u.id in passwordless_user_ids else 'Вход без пароля' }}
+                </button>
+              </form>
+              {% if u.id in passwordless_user_ids %}
+              <form method="post" action="{{ url_for('auth.update_passwordless_login', user_id=u.id) }}" class="d-inline"
+                    onsubmit="return confirm('Отключить вход без пароля для «{{ u.username }}»?');">
+                <input type="hidden" name="action" value="revoke">
+                <button type="submit" class="btn btn-sm btn-outline-danger">Отключить ссылку</button>
+              </form>
+              {% endif %}
               {% if u.id != current_user.id %}
               <form method="post" action="{{ url_for('auth.toggle_user', user_id=u.id) }}" class="d-inline">
                 <button type="submit" class="btn btn-sm btn-outline-secondary">{{ 'Отключить' if u.is_active_user else 'Включить' }}</button>
