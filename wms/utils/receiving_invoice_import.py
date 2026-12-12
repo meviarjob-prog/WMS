@@ -17,6 +17,7 @@ shipment_plan_import.py, ищем по смыслу (заголовки "Код"
 
 import io
 import re
+from datetime import datetime
 from html.parser import HTMLParser
 
 from openpyxl import load_workbook
@@ -43,7 +44,23 @@ _HEADER_CODE_MARKERS = ("код",)
 _HEADER_NAME_MARKERS = ("товар",)
 _HEADER_QTY_MARKERS = ("количество", "кол-во")
 _HEADER_BARCODE_MARKERS = ("штрихкод", "штрих-код", "barcode", "ean")
+_HEADER_ORDER_MARKERS = ("заказ",)
 _STOP_MARKERS = ("итого", "всего наименований")
+
+_RUSSIAN_MONTHS = {
+    "января": 1,
+    "февраля": 2,
+    "марта": 3,
+    "апреля": 4,
+    "мая": 5,
+    "июня": 6,
+    "июля": 7,
+    "августа": 8,
+    "сентября": 9,
+    "октября": 10,
+    "ноября": 11,
+    "декабря": 12,
+}
 
 
 def _norm(value):
@@ -59,10 +76,37 @@ class ParsedInvoice:
     def __init__(self, invoice_number, invoice_date_text, supplier_name, supplier_inn, supplier_phone):
         self.invoice_number = invoice_number
         self.invoice_date_text = invoice_date_text
+        self.invoice_date = _parse_invoice_date(invoice_date_text)
         self.supplier_name = supplier_name
         self.supplier_inn = supplier_inn
         self.supplier_phone = supplier_phone
         self.rows = []  # list[dict]: code, name, qty
+
+
+def _parse_invoice_date(value):
+    """Преобразует дату из заголовка печатной формы 1С в ``date``.
+
+    Встречаются как даты с русским названием месяца (``1 декабря 2026``),
+    так и цифровые варианты. Нераспознанную дату не подменяем сегодняшней:
+    это скрыло бы ошибку и нарушило требование хранить дату самой накладной.
+    """
+    text = re.sub(r"\s+", " ", _norm(value).replace("\xa0", " ")).strip(" .")
+    for fmt in ("%d.%m.%Y", "%d/%m/%Y", "%Y-%m-%d", "%d.%m.%y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            pass
+
+    match = re.fullmatch(r"(\d{1,2})\s+([а-яё]+)\s+(\d{4})", text, re.IGNORECASE)
+    if match:
+        month = _RUSSIAN_MONTHS.get(match.group(2).lower())
+        if month:
+            try:
+                return datetime(int(match.group(3)), month, int(match.group(1))).date()
+            except ValueError:
+                pass
+
+    raise InvoiceParseError(f"Не удалось распознать дату накладной «{value}»")
 
 
 class _ArrayCell:
@@ -231,14 +275,14 @@ def _find_supplier(ws, max_scan_rows=15):
 
 
 def _find_header_row(ws, max_scan_rows=25):
-    """Возвращает (row, code_col, name_col, qty_col, barcode_col).
+    """Возвращает (row, code_col, name_col, qty_col, barcode_col, order_col).
 
-    Колонка со штрихкодом необязательна — в текущей выгрузке 1С ее нет, но
-    она может появиться в будущем (тогда сопоставление с номенклатурой
-    будет вестись в первую очередь по ней, см. parse_invoice/receiving.py)."""
+    Колонки со штрихкодом и заказом необязательны: старые печатные формы их
+    не содержат, а новая форма указывает «Заказ поставщику ...» отдельно у
+    каждой товарной строки."""
     max_row = min(ws.max_row, max_scan_rows)
     for r in range(1, max_row + 1):
-        code_col = name_col = qty_col = barcode_col = None
+        code_col = name_col = qty_col = barcode_col = order_col = None
         for c in range(1, ws.max_column + 1):
             text = _norm(ws.cell(row=r, column=c).value).lower()
             if not text:
@@ -251,9 +295,28 @@ def _find_header_row(ws, max_scan_rows=25):
                 qty_col = c
             if barcode_col is None and any(m in text for m in _HEADER_BARCODE_MARKERS):
                 barcode_col = c
+            if order_col is None and any(m in text for m in _HEADER_ORDER_MARKERS):
+                order_col = c
         if code_col and name_col and qty_col:
-            return r, code_col, name_col, qty_col, barcode_col
-    return None, None, None, None, None
+            return r, code_col, name_col, qty_col, barcode_col, order_col
+    return None, None, None, None, None, None
+
+
+def _order_number(value):
+    """Из «Заказ поставщику 45 от 07.10.2026» получает номер ``45``.
+
+    Если ячейка уже содержит только номер, оставляет его без изменений.
+    Дата не сохраняется: интеграция 1С ищет основание именно по номеру.
+    """
+    text = _norm(value)
+    if not text:
+        return ""
+    match = re.match(
+        r"^заказ(?:\s+поставщику)?\s*(?:№\s*)?(.+?)(?:\s+от\s+.+)?$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else text
 
 
 def _to_qty(value):
@@ -285,7 +348,7 @@ def parse_invoice(file_stream):
     if not supplier_name:
         raise InvoiceParseError("Не удалось найти в файле строку «Поставщик:»")
 
-    header_row, code_col, name_col, qty_col, barcode_col = _find_header_row(ws)
+    header_row, code_col, name_col, qty_col, barcode_col, order_col = _find_header_row(ws)
     if header_row is None:
         raise InvoiceParseError(
             "Не удалось найти таблицу товаров (шапку со столбцами «Код», "
@@ -310,7 +373,16 @@ def parse_invoice(file_stream):
             if trailing_match:
                 barcode = trailing_match.group(1)
                 name = name[: trailing_match.start()].rstrip()
-        invoice.rows.append({"code": code, "name": name, "qty": qty, "barcode": barcode})
+        order_number = _order_number(ws.cell(row=r, column=order_col).value) if order_col else ""
+        invoice.rows.append(
+            {
+                "code": code,
+                "name": name,
+                "qty": qty,
+                "barcode": barcode,
+                "order_number": order_number,
+            }
+        )
 
     if not invoice.rows:
         raise InvoiceParseError("В файле не нашлось ни одной строки с товаром и количеством")

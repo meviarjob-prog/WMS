@@ -97,12 +97,12 @@ def test_admin_cannot_change_sender_while_boxes_are_on_another_warehouse(
     assert MovementDocument.query.get(doc.id).from_warehouse_id == old.id
 
 
-def test_thirtieth_ozon_box_closes_document_and_next_box_starts_new(db, client_logged_in):
+def test_twentieth_box_completes_document_and_next_box_starts_new(db, client_logged_in):
     sender = Warehouse(code="S30", name="Основной")
     target = Warehouse(code="O30", name="Краснодар", marketplace="ozon")
     db.session.add_all([sender, target])
     db.session.commit()
-    boxes = [Box(box_number=f"OZ-{i:03}", warehouse_id=sender.id) for i in range(31)]
+    boxes = [Box(box_number=f"OZ-{i:03}", warehouse_id=sender.id) for i in range(21)]
     db.session.add_all(boxes)
     db.session.commit()
 
@@ -111,10 +111,168 @@ def test_thirtieth_ozon_box_closes_document_and_next_box_starts_new(db, client_l
 
     docs = MovementDocument.query.order_by(MovementDocument.id).all()
     assert len(docs) == 2
-    assert docs[0].status == "collected"
-    assert docs[0].lines.count() == 30
+    assert docs[0].status == "completed"
+    assert docs[0].lines.count() == 20
+    assert all(line.box.warehouse_id == target.id for line in docs[0].lines)
     assert docs[1].status == "draft"
+    assert docs[1].to_warehouse_id == target.id
     assert docs[1].lines.count() == 1
+
+
+def test_twentieth_box_in_document_page_opens_new_document_same_city(db, client_logged_in):
+    sender = Warehouse(code="S20", name="Основной")
+    target = Warehouse(code="W20", name="Невинномысск", marketplace="wb")
+    db.session.add_all([sender, target])
+    db.session.commit()
+    boxes = [Box(box_number=f"WB-{i:03}", warehouse_id=sender.id) for i in range(21)]
+    db.session.add_all(boxes)
+    doc = MovementDocument(number="MV-20", from_warehouse_id=sender.id, to_warehouse_id=target.id)
+    db.session.add(doc)
+    db.session.commit()
+
+    response = None
+    for box in boxes[:20]:
+        response = client_logged_in.post(f"/movement/{doc.id}/boxes/add", data={"box_number": box.box_number})
+
+    db.session.expire_all()
+    first = MovementDocument.query.get(doc.id)
+    assert first.status == "completed"
+    assert first.lines.count() == 20
+    second = MovementDocument.query.filter(MovementDocument.id != doc.id).one()
+    assert second.status == "draft"
+    assert second.to_warehouse_id == target.id
+    assert response.headers["Location"].endswith(f"/movement/{second.id}")
+
+    client_logged_in.post(f"/movement/{second.id}/boxes/add", data={"box_number": boxes[20].box_number})
+    assert second.lines.count() == 1
+
+
+def test_configured_third_box_completes_marketplace_movement(db, client_logged_in):
+    sender = Warehouse(code="S-LIM3", name="Основной")
+    target = Warehouse(
+        code="MP-LIM3", name="Коледино", marketplace="wb", movement_box_limit=3
+    )
+    db.session.add_all([sender, target])
+    db.session.commit()
+    boxes = [Box(box_number=f"LIM3-{i}", warehouse_id=sender.id) for i in range(4)]
+    db.session.add_all(boxes)
+    db.session.commit()
+
+    for box in boxes:
+        client_logged_in.post(
+            "/movement/route-box/add",
+            data={"box_id": box.id, "to_warehouse_id": target.id},
+        )
+
+    docs = MovementDocument.query.order_by(MovementDocument.id).all()
+    assert [(doc.status, doc.lines.count()) for doc in docs] == [
+        ("completed", 3),
+        ("draft", 1),
+    ]
+
+
+def test_admin_configures_marketplace_movement_box_limit(db, client_logged_in):
+    marketplace = Warehouse(code="MP-SET-LIM", name="Казань", marketplace="ozon")
+    own = Warehouse(code="OWN-SET-LIM", name="Основной")
+    db.session.add_all([marketplace, own])
+    db.session.commit()
+
+    html = client_logged_in.get("/warehouses/").get_data(as_text=True)
+    assert f"/warehouses/{marketplace.id}/movement-box-limit" in html
+    assert f"/warehouses/{own.id}/movement-box-limit" not in html
+
+    response = client_logged_in.post(
+        f"/warehouses/{marketplace.id}/movement-box-limit",
+        data={"movement_box_limit": "37"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 37
+
+    client_logged_in.post(
+        f"/warehouses/{marketplace.id}/movement-box-limit",
+        data={"movement_box_limit": "0"},
+    )
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 37
+
+
+def test_regular_user_cannot_change_movement_box_limit(db, client):
+    marketplace = Warehouse(code="MP-LIM-RIGHTS", name="Тверь", marketplace="ozon")
+    db.session.add(marketplace)
+    db.session.commit()
+    worker = _staff("limit-worker")
+    _login(client, worker)
+
+    client.post(
+        f"/warehouses/{marketplace.id}/movement-box-limit",
+        data={"movement_box_limit": "5"},
+    )
+
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 20
+
+
+def test_admin_bulk_configures_selected_marketplace_warehouse_limits(db, client_logged_in):
+    selected_ozon = Warehouse(code="MP-BULK-OZON", name="Казань", marketplace="ozon")
+    selected_wb = Warehouse(code="MP-BULK-WB", name="Коледино", marketplace="wb")
+    unselected = Warehouse(code="MP-BULK-SKIP", name="Тверь", marketplace="ozon")
+    own = Warehouse(code="MP-BULK-OWN", name="Основной")
+    db.session.add_all([selected_ozon, selected_wb, unselected, own])
+    db.session.commit()
+
+    html = client_logged_in.get("/warehouses/").get_data(as_text=True)
+    assert "/warehouses/movement-box-limit/bulk" in html
+    assert 'id="movement-box-limit-select-all"' in html
+
+    response = client_logged_in.post(
+        "/warehouses/movement-box-limit/bulk",
+        data={
+            "movement_box_limit": "45",
+            "warehouse_ids": [str(selected_ozon.id), str(selected_wb.id), str(own.id)],
+        },
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+    assert Warehouse.query.get(selected_ozon.id).movement_box_limit == 45
+    assert Warehouse.query.get(selected_wb.id).movement_box_limit == 45
+    assert Warehouse.query.get(unselected.id).movement_box_limit == 20
+    assert Warehouse.query.get(own.id).movement_box_limit == 20
+
+
+def test_bulk_movement_box_limit_requires_selected_warehouse(db, client_logged_in):
+    marketplace = Warehouse(code="MP-BULK-NONE", name="Тверь", marketplace="ozon")
+    db.session.add(marketplace)
+    db.session.commit()
+
+    response = client_logged_in.post(
+        "/warehouses/movement-box-limit/bulk",
+        data={"movement_box_limit": "50"},
+        follow_redirects=True,
+    )
+
+    assert "Отметьте хотя бы один склад маркетплейса" in response.get_data(as_text=True)
+    assert Warehouse.query.get(marketplace.id).movement_box_limit == 20
+
+
+def test_regular_warehouse_movement_has_no_box_limit(db, client_logged_in):
+    sender = Warehouse(code="S-NOLIMIT", name="Склад отправитель")
+    target = Warehouse(code="T-NOLIMIT", name="Обычный склад")
+    db.session.add_all([sender, target])
+    db.session.commit()
+    boxes = [Box(box_number=f"NL-{i:03}", warehouse_id=sender.id) for i in range(25)]
+    db.session.add_all(boxes)
+    db.session.commit()
+
+    for box in boxes:
+        client_logged_in.post(
+            "/movement/route-box/add",
+            data={"box_id": box.id, "to_warehouse_id": target.id},
+        )
+
+    doc = MovementDocument.query.one()
+    assert doc.status == "draft"
+    assert doc.lines.count() == 25
+    assert all(box.warehouse_id == sender.id for box in boxes)
 
 
 def test_split_moves_selected_boxes_to_new_document(db, client_logged_in):
@@ -227,8 +385,10 @@ def test_movement_shortage_reduces_physical_box_stock(db, client_logged_in):
     client_logged_in.post(f"/movement/{doc.id}/receive", data={f"qty_{item.id}": "7"})
 
     assert BoxItem.query.get(box_item.id).qty == 7
-    # total_sent_qty() — актуальное количество (см. чат), не старый снимок
-    # на момент отправки: после недовоза физический остаток короба уже
-    # скорректирован до факта, поэтому здесь тоже 7, а не исходные 10.
-    assert MovementDocument.query.get(doc.id).total_sent_qty() == 7
+    # total_sent_qty() — сколько было отправлено изначально (10), а не то,
+    # что осталось в коробе после списания недовоза (7) — иначе "отправлено"
+    # совпадало бы с "принято", и сам недовоз из цифр бы пропал. Короб уже
+    # скорректирован до факта (см. выше), поэтому total_item_qty() + недовоз
+    # и дает обратно исходные 10.
+    assert MovementDocument.query.get(doc.id).total_sent_qty() == 10
     assert MovementDocument.query.get(doc.id).total_received_qty() == 7

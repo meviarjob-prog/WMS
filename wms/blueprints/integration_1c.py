@@ -35,6 +35,17 @@ FULFILLMENT_WAREHOUSE_NAME = "Товары в пути на Фулфилмент
 DIRECT_TRANSFER_WAREHOUSE_NAMES = {"Основной склад", "Склад №2 (Шоссейная 167)"}
 
 
+def _warehouse_name_for_1c(warehouse):
+    """Название СОБСТВЕННОГО склада в 1С: то, что задано в сопоставлении на
+    странице «Склады» (Warehouse.fulfillment_1c_name), а если не задано —
+    название склада в WMS, как было раньше (см. чат: для перемещений между
+    собственными складами в сопоставлении должны быть и собственные склады,
+    чтобы в 1С подтягивался нужный склад)."""
+    if warehouse is None:
+        return ""
+    return warehouse.fulfillment_1c_name or warehouse.name
+
+
 def _to_warehouse_name_for_1c(doc):
     """Каждый документ перемещения выгружается сам по себе, как и раньше —
     здесь меняется только то, ЧЬЕ имя склада подставляется в него в поле
@@ -42,6 +53,10 @@ def _to_warehouse_name_for_1c(doc):
     собой."""
     from_name = doc.from_warehouse.name if doc.from_warehouse else ""
     to_name = doc.to_warehouse.name if doc.to_warehouse else ""
+    # Явное сопоставление получателя (и склада-города, и собственного
+    # склада) главнее любых умолчаний ниже.
+    if doc.to_warehouse and doc.to_warehouse.fulfillment_1c_name:
+        return doc.to_warehouse.fulfillment_1c_name
     if (
         from_name in DIRECT_TRANSFER_WAREHOUSE_NAMES
         and to_name in DIRECT_TRANSFER_WAREHOUSE_NAMES
@@ -63,6 +78,8 @@ def _to_warehouse_name_for_1c(doc):
 # (см. проверку в самих view). Импортируется в wms/__init__.py.
 API_1C_PUBLIC_ENDPOINTS = {
     "integration_1c.export",
+    "integration_1c.stock",
+    "integration_1c.movements_in_transit",
     "integration_1c.export_confirm",
     "integration_1c.reconciliation",
 }
@@ -164,8 +181,11 @@ def _movement_payload(doc):
         "id": doc.id,
         "number": doc.number,
         "date": (doc.completed_at or doc.created_at).isoformat(),
-        "from_warehouse": doc.from_warehouse.name if doc.from_warehouse else "",
+        "from_warehouse": _warehouse_name_for_1c(doc.from_warehouse),
         "to_warehouse": _to_warehouse_name_for_1c(doc),
+        # Передаем отдельно от комментария: обработка 1С
+        # записывает значение в реквизит документа «Номер заявки».
+        "marketplace_request_number": doc.marketplace_request_number or "",
         # Реальный склад-город WMS (например, "ОЗОН: Казань") — когда
         # to_warehouse выше подменен на общий "Товары в пути на
         # Фулфилмент" (см. _to_warehouse_name_for_1c), это единственное
@@ -180,7 +200,7 @@ def _inventory_payload(doc):
         "id": doc.id,
         "number": doc.number,
         "date": (doc.completed_at or doc.created_at).isoformat(),
-        "warehouse": doc.warehouse.name if doc.warehouse else "",
+        "warehouse": _warehouse_name_for_1c(doc.warehouse),
         "comment": f"WMS: {doc.number}",
         "lines": [
             {
@@ -210,6 +230,44 @@ def _aggregated_lines(lines):
         row = grouped.setdefault(key, {"barcode": barcode, "name": name, "qty": 0})
         row["qty"] += float(line["qty"] or 0)
     return list(grouped.values())
+
+
+def _aggregated_receiving_lines(lines):
+    """Сводит строки приемки по товару и заказу поставщику.
+
+    Одинаковый SKU может встречаться в одной накладной в разных заказах.
+    Для корректировки существующей накладной 1С эти строки нельзя смешивать:
+    обработка сначала сопоставляет товар, затем номер заказа. Старые строки
+    без заказа по-прежнему сводятся только по товару.
+    """
+    grouped = {}
+    for line in lines:
+        barcode = str(line["barcode"] or "").strip()
+        name = str(line["name"] or "").strip()
+        product_key = barcode or name.casefold()
+        if not product_key:
+            continue
+        order_number = str(line.get("order_number") or "").strip()
+        key = (product_key, order_number.casefold())
+        initial = {"barcode": barcode, "name": name, "qty": 0}
+        if order_number:
+            initial["order_number"] = order_number
+        row = grouped.setdefault(key, initial)
+        row["qty"] += float(line["qty"] or 0)
+    return list(grouped.values())
+
+
+def _receiving_line_order_number(doc, line):
+    """Возвращает построчный заказ, а для старых документов — единственный
+    общий заказ из шапки. Список из нескольких заказов нельзя приписывать
+    каждой строке: такая неоднозначная строка остается без номера, и 1С
+    безопасно откажется корректировать ее автоматически."""
+    if line.order_number:
+        return line.order_number.strip()
+    document_order = str(doc.order_number or "").strip()
+    if any(separator in document_order for separator in (",", "/", ";")):
+        return ""
+    return document_order
 
 
 def _movement_reconciliation_payload(doc):
@@ -247,26 +305,27 @@ def _receiving_reconciliation_payload(doc):
         "id": doc.id,
         "number": doc.number,
         "invoice_number": doc.number,
-        "lines": _aggregated_lines(
+        "lines": _aggregated_receiving_lines(
             {
                 "barcode": line.nomenclature.barcode,
                 "name": line.nomenclature.name,
+                "order_number": _receiving_line_order_number(doc, line),
                 "qty": line.qty,
             }
             for line in doc.lines
+            # нулевая строка (товар не привезли) в 1С не создается — если
+            # отдать ее на сверку, получим «расхождение»: строка есть в WMS и
+            # нет в 1С
+            if line.qty and line.qty > 0
         ),
     }
 
 
 def _first_order_number(order_number):
-    """Если накладная закрывает сразу несколько заявок (см. чат — например
-    «ВБ-К11/ВБ-К10» или «ВБ-К11, ВБ-К10»), в 1С возврат все равно можно
-    привязать только к ОДНОМУ «Заказу поставщику» — берем первый из
-    перечисленных, даже если конкретная возвращаемая позиция по факту
-    относится к другой заявке из этого же списка. Разбирать возврат по
-    заявкам построчно WMS сейчас не умеет — эта привязка сугубо
-    приблизительная, для реального разделения нужно заводить накладную
-    отдельными документами приемки (по одному на заявку)."""
+    """Нормализует старые записи, где у возврата сохранилось общее ручное
+    поле приемки сразу с несколькими заказами («ВБ-К11/ВБ-К10» или через
+    запятую). Новые накладные сохраняют заказ в каждой товарной строке и
+    разделяются точно; для старых данных остается безопасный первый номер."""
     if not order_number:
         return order_number
     for sep in ("/", ","):
@@ -277,8 +336,9 @@ def _first_order_number(order_number):
 
 def _supplier_returns_export():
     """Возвраты поставщику из разбраковки приемок (см. receiving.complete) —
-    группируем по приемке в один документ на 1С с несколькими строками
-    (одна разбраковка = один возврат), а не документ на каждую позицию.
+    группируем по приемке И номеру заказа в один документ на 1С с
+    несколькими строками. Новая форма накладной может содержать позиции из
+    разных заказов, а у каждого возврата в 1С должно быть свое основание.
     Возвраты без invoice_number (ручное списание из "Размещения", либо
     разбраковка приемки, не загруженной из файла накладной — см.
     ReceivingDocument.is_from_invoice_import) не выгружаем вовсе: 1С не с
@@ -296,14 +356,15 @@ def _supplier_returns_export():
 
     groups = {}
     for ret in returns:
-        groups.setdefault(ret.receiving_document_id, []).append(ret)
+        order_number = _first_order_number(
+            ret.order_number
+            or (ret.receiving_document.order_number if ret.receiving_document else None)
+        )
+        groups.setdefault((ret.receiving_document_id, order_number), []).append(ret)
 
     payloads = []
-    for receiving_document_id, group in groups.items():
+    for (receiving_document_id, order_number), group in groups.items():
         first = group[0]
-        order_number = _first_order_number(
-            first.receiving_document.order_number if first.receiving_document else None
-        )
         # ИНН поставщика (из справочника Supplier, заполняется при загрузке
         # накладной — см. receiving._find_or_create_supplier) — надежный
         # уникальный идентификатор для поиска контрагента в 1С, в отличие
@@ -317,23 +378,33 @@ def _supplier_returns_export():
         payloads.append(
             {
                 "id": receiving_document_id,
+                # Новая версия модуля 1С подтверждает именно эти строки. id
+                # приемки выше сохранен для совместимости со старым модулем.
+                "return_ids": [ret.id for ret in group],
                 "invoice_number": first.invoice_number,
-                # Номер "Заказа поставщику" в 1С (вносится вручную в WMS при
-                # загрузке накладной, см. ReceivingDocument.order_number) —
-                # именно по нему 1С ищет основание для возврата (см.
+                # Номер "Заказа поставщику" из товарной строки накладной
+                # (ручное поле используется только для старых файлов) — именно
+                # по нему 1С ищет основание для возврата (см.
                 # SyncWMS.bsl НайтиЗаказПоставщикуПоНомеру), а не по
                 # invoice_number, который относится к документу поступления,
                 # а не к заказу поставщику.
                 "order_number": order_number or "",
                 "supplier": first.supplier_name or "",
                 "supplier_inn": supplier_inn or "",
-                "warehouse": first.warehouse.name if first.warehouse else "",
-                "comment": f"WMS: возврат по приемке {first.invoice_number}",
+                "warehouse": _warehouse_name_for_1c(first.warehouse),
+                "comment": (
+                    f"WMS: возврат по приемке {first.invoice_number}, "
+                    f"заказ {order_number or 'не указан'}"
+                ),
                 "lines": [
                     {
                         "barcode": r.nomenclature.barcode,
                         "name": r.nomenclature.name,
                         "qty": r.qty,
+                        # Дублируем номер заказа в строке для контроля на
+                        # стороне обработки 1С: один расходный документ не
+                        # должен случайно объединить возвраты разных заказов.
+                        "order_number": order_number or "",
                     }
                     for r in group
                 ],
@@ -394,10 +465,8 @@ def _receiving_adjustments_export():
     receiving.confirm_line — значит после них цифры больше не изменятся) и
     есть расхождение хотя бы по одной строке (qty != expected_qty) — 1С
     должна поправить "Количество" в уже заведенной приходной накладной под
-    фактически принятое (см. SyncWMS.bsl СкорректироватьПриемку). Она НЕ
-    трогает проведение документа — если накладная уже проведена, поправить
-    количество должен бухгалтер вручную (сама 1С-обработка это пропустит и
-    напишет предупреждение в диагностику).
+    фактически принятое (см. SyncWMS.bsl СкорректироватьПриемку). Если
+    накладная проведена, обработка перепроводит ее после корректировки.
 
     Еще не выгруженные — recount_synced_to_1c_at пусто; выгружаем ЦЕЛИКОМ
     актуальные qty по всем строкам документа (не только расходящимся) —
@@ -405,19 +474,24 @@ def _receiving_adjustments_export():
     поправлены."""
     payloads = []
     for doc, _diff_lines in _receiving_adjustments_candidates():
-        lines = doc.lines.all()
+        # Одна номенклатура может быть принята несколькими строками/коробами.
+        # Суммируем ее внутри одного заказа, но сохраняем отдельные строки для
+        # разных заказов (например, заказ 45: 3+45=48, заказ 46: отдельно).
+        lines = _aggregated_receiving_lines(
+            {
+                "barcode": line.nomenclature.barcode,
+                "name": line.nomenclature.name,
+                "order_number": _receiving_line_order_number(doc, line),
+                "qty": line.qty,
+            }
+            for line in doc.lines.all()
+            if line.qty and line.qty > 0
+        )
         payloads.append(
             {
                 "id": doc.id,
                 "invoice_number": doc.number,
-                "lines": [
-                    {
-                        "barcode": line.nomenclature.barcode,
-                        "name": line.nomenclature.name,
-                        "qty": line.qty,
-                    }
-                    for line in lines
-                ],
+                "lines": lines,
             }
         )
     return payloads
@@ -440,9 +514,11 @@ def _receiving_adjustments_candidates():
     )
     result = []
     for doc in documents:
+        # Строки с нулем (товар совсем не привезли) в 1С не создаются и не
+        # правятся — расхождением для 1С они не считаются.
         diff_lines = [
             line for line in doc.lines.all()
-            if line.expected_qty is not None and line.qty != line.expected_qty
+            if line.expected_qty is not None and line.qty > 0 and line.qty != line.expected_qty
         ]
         if diff_lines:
             result.append((doc, diff_lines))
@@ -510,6 +586,134 @@ def reconciliation():
     )
 
 
+@bp.route("/api/stock")
+def stock():
+    """Текущий физический остаток по товарам на складах «Основной» и «Склад №2
+    (Шоссейная 167)» — ровно то, что показывает «Номенклатура»: короба +
+    неразмещенный остаток (см. nomenclature._stock_by_item_and_warehouse).
+    Склады-города маркетплейсов сюда не входят — это уже отгрузка.
+
+    Только чтение, тот же токен, что у обмена с 1С. Нужен внешним отчетам
+    (Woronka: «Товарный баланс», «Остатки»), чтобы не брать завышенный остаток
+    из 1С, куда отгрузки попадают черновиками."""
+    if not _check_token():
+        return jsonify({"ok": False, "error": "Неверный или отсутствующий токен"}), 401
+    from ..models import Nomenclature
+    from .nomenclature import _stock_by_item_and_warehouse, _stock_warehouses
+
+    warehouses = _stock_warehouses()
+    names = {wh.id: wh.name for wh in warehouses}
+    qty = _stock_by_item_and_warehouse(warehouse_ids=list(names))
+    items = {
+        i.id: i
+        for i in Nomenclature.query.filter(
+            Nomenclature.id.in_({nid for nid, _ in qty})
+        ).all()
+    } if qty else {}
+    lines = []
+    for (nid, wid), q in sorted(qty.items()):
+        item = items.get(nid)
+        if item is None or not q:
+            continue
+        lines.append(
+            {
+                "barcode": item.barcode,
+                "barcode2": item.barcode2,
+                "sku": item.sku,
+                "name": item.name,
+                "size": item.size,
+                "warehouse": names[wid],
+                "qty": float(q),
+            }
+        )
+    return jsonify(
+        {
+            "ok": True,
+            "at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+            "warehouses": [wh.name for wh in warehouses],
+            "lines": lines,
+        }
+    )
+
+
+@bp.route("/api/movements-in-transit")
+def movements_in_transit():
+    """Перемещения на склады маркетплейсов, еще не принятые там: собранные
+    (короба по WMS уже числятся на складе-городе МП, поэтому в /api/stock их
+    нет) — с этапом «waiting» (ждет заявки на МП / ожидает транспорт: товар
+    физически еще у нас) или «in_transit» («В пути»: транспорт забрал, см.
+    MovementDocument.transit_status_label). Состав — по коробам документа,
+    как total_item_qty. Перемещения между нашими складами сюда не входят — их
+    короба уже в остатке склада назначения.
+
+    Только чтение, токен обмена с 1С. ?days=N — документы, собранные за
+    последние N дней (по умолчанию 120), чтобы старые незакрытые приемкой
+    документы не висели вечно. Нужен Woronka («Товарный баланс»: «в поставках
+    до WB/Ozon»)."""
+    if not _check_token():
+        return jsonify({"ok": False, "error": "Неверный или отсутствующий токен"}), 401
+    from ..models import BoxItem, MovementLine, Nomenclature, Warehouse
+
+    try:
+        days = max(1, min(int(request.args.get("days", 120)), 730))
+    except ValueError:
+        days = 120
+    since = datetime.utcnow() - timedelta(days=days)
+    docs = (
+        MovementDocument.query.join(Warehouse, MovementDocument.to_warehouse_id == Warehouse.id)
+        .filter(
+            MovementDocument.status == "completed",
+            MovementDocument.received_at.is_(None),
+            Warehouse.marketplace.isnot(None),
+            db.func.coalesce(MovementDocument.completed_at, MovementDocument.created_at) >= since,
+        )
+        .order_by(MovementDocument.id)
+        .all()
+    )
+    qty_by_doc = {}
+    if docs:
+        rows = (
+            db.session.query(MovementLine.document_id, BoxItem.nomenclature_id, func.sum(BoxItem.qty))
+            .join(BoxItem, BoxItem.box_id == MovementLine.box_id)
+            .filter(MovementLine.document_id.in_([d.id for d in docs]))
+            .group_by(MovementLine.document_id, BoxItem.nomenclature_id)
+            .all()
+        )
+        for doc_id, nid, q in rows:
+            qty_by_doc.setdefault(doc_id, {})[nid] = (q or 0)
+    item_ids = {nid for by in qty_by_doc.values() for nid in by}
+    items = {i.id: i for i in Nomenclature.query.filter(Nomenclature.id.in_(item_ids)).all()} if item_ids else {}
+
+    def iso(value):
+        return value.isoformat(timespec="seconds") + "Z" if value else None
+
+    documents = []
+    for doc in docs:
+        lines = []
+        for nid, q in sorted(qty_by_doc.get(doc.id, {}).items()):
+            item = items.get(nid)
+            if item is None or not q:
+                continue
+            lines.append({"barcode": item.barcode, "barcode2": item.barcode2, "sku": item.sku,
+                          "name": item.name, "qty": float(q)})
+        documents.append(
+            {
+                "number": doc.number,
+                "stage": "in_transit" if doc.shipped_at is not None else "waiting",
+                "status": doc.transit_status_label(),
+                "marketplace": doc.to_warehouse.marketplace,
+                "from_warehouse": doc.from_warehouse.name,
+                "to_warehouse": doc.to_warehouse.name,
+                "request_number": doc.marketplace_request_number,
+                "completed_at": iso(doc.completed_at),
+                "shipped_at": iso(doc.shipped_at),
+                "delivery_slot_date": doc.delivery_slot_date.isoformat() if doc.delivery_slot_date else None,
+                "lines": lines,
+            }
+        )
+    return jsonify({"ok": True, "at": iso(datetime.utcnow()), "days": days, "documents": documents})
+
+
 @bp.route("/api/export")
 def export():
     """Отдает документы, готовые к переносу в 1С: перемещение — только когда
@@ -554,6 +758,7 @@ def export_confirm():
     movement_ids = data.get("movement_ids") or []
     inventory_ids = data.get("inventory_ids") or []
     supplier_return_ids = data.get("supplier_return_ids") or []
+    supplier_return_ids_are_rows = bool(data.get("supplier_return_ids_are_rows"))
     receiving_adjustment_ids = data.get("receiving_adjustment_ids") or []
     # {str(movement_id): "текст предупреждения"} — часть строк документа не
     # сопоставилась с номенклатурой в 1С и была пропущена (см. SyncWMS.bsl
@@ -630,15 +835,18 @@ def export_confirm():
     for doc in confirmed_inventories:
         doc.synced_to_1c_at = now
 
-    # supplier_return_ids — это receiving_document_id (см. _supplier_returns_export,
-    # где id документа для 1С — это id приемки, объединяющий несколько строк
-    # возврата), а не id отдельных SupplierReturn.
-    confirmed_returns = (
-        SupplierReturn.query.filter(
-            SupplierReturn.receiving_document_id.in_(supplier_return_ids),
-            SupplierReturn.synced_to_1c_at.is_(None),
-        ).all()
+    # Новый модуль 1С возвращает id конкретных строк SupplierReturn: одна
+    # приемка теперь может породить несколько документов по разным заказам.
+    # Без флага поддерживаем старый модуль, присылавший id приемки.
+    return_id_column = (
+        SupplierReturn.id
+        if supplier_return_ids_are_rows
+        else SupplierReturn.receiving_document_id
     )
+    confirmed_returns = SupplierReturn.query.filter(
+        return_id_column.in_(supplier_return_ids),
+        SupplierReturn.synced_to_1c_at.is_(None),
+    ).all()
     for ret in confirmed_returns:
         ret.synced_to_1c_at = now
 
@@ -764,6 +972,46 @@ def toggle_receiving_adjustment(doc_id):
     return redirect(url_for("integration_1c.pending"))
 
 
+@bp.route("/pending/receiving-adjustments/exclude", methods=["POST"])
+def exclude_receiving_adjustments():
+    """Групповое исключение выбранных корректировок приходных накладных."""
+    guard = _admin_required()
+    if guard:
+        return guard
+
+    selected_ids = {
+        value
+        for value in (request.form.getlist("doc_ids") or [])
+        if str(value).isdigit()
+    }
+    if not selected_ids:
+        flash("Выберите хотя бы одну измененную накладную", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    # Исключаем только документы, которые действительно находятся в очереди
+    # корректировок сейчас. Так подмена id в POST не затронет другие приемки.
+    pending_by_id = {
+        str(doc.id): doc for doc, _diff_lines in _receiving_adjustments_candidates()
+    }
+    selected_documents = [
+        pending_by_id[doc_id] for doc_id in selected_ids if doc_id in pending_by_id
+    ]
+    if not selected_documents:
+        flash("Выбранные накладные уже отсутствуют в очереди выгрузки", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    excluded_at = datetime.utcnow()
+    for doc in selected_documents:
+        doc.accounting_entered_at = excluded_at
+    db.session.commit()
+
+    flash(
+        f"Из очереди выгрузки в 1С убрано накладных: {len(selected_documents)}",
+        "success",
+    )
+    return redirect(url_for("integration_1c.pending"))
+
+
 @bp.route("/pending/movement-correction/<int:doc_id>/toggle", methods=["POST"])
 def toggle_movement_correction(doc_id):
     """Убрать перемещение из очереди коррекции — бухгалтер поправил документ
@@ -783,6 +1031,45 @@ def toggle_movement_correction(doc_id):
     doc.composition_changed_at = None
     db.session.commit()
     flash(f"Перемещение {doc.number} убрано из очереди коррекции 1С", "success")
+    return redirect(url_for("integration_1c.pending"))
+
+
+@bp.route("/pending/movement-corrections/exclude", methods=["POST"])
+def exclude_movement_corrections():
+    """Групповое исключение выбранных перемещений из очереди коррекции."""
+    guard = _admin_required()
+    if guard:
+        return guard
+
+    selected_ids = {
+        value
+        for value in (request.form.getlist("doc_ids") or [])
+        if str(value).isdigit()
+    }
+    if not selected_ids:
+        flash("Выберите хотя бы одно перемещение", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    # Разрешаем снять отметку только с документов, которые действительно
+    # находятся в очереди коррекции в момент запроса.
+    pending_by_id = {
+        str(doc.id): doc for doc in _movement_corrections_candidates()
+    }
+    selected_documents = [
+        pending_by_id[doc_id] for doc_id in selected_ids if doc_id in pending_by_id
+    ]
+    if not selected_documents:
+        flash("Выбранные перемещения уже отсутствуют в очереди коррекции", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    for doc in selected_documents:
+        doc.composition_changed_at = None
+    db.session.commit()
+
+    flash(
+        f"Из очереди коррекции 1С убрано перемещений: {len(selected_documents)}",
+        "success",
+    )
     return redirect(url_for("integration_1c.pending"))
 
 
