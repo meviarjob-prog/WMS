@@ -866,6 +866,18 @@ class ReceivingDocument(db.Model):
     def total_qty(self):
         return sum(line.qty for line in self.lines)
 
+    def total_expected_qty(self):
+        """Общий итог исходной накладной без добавленных вручную позиций."""
+        return sum(line.expected_qty for line in self.lines if line.expected_qty is not None)
+
+    def total_defect_qty(self):
+        """Сколько брака выделено во всех строках приемки."""
+        return sum((line.defect_qty or 0) for line in self.lines)
+
+    def total_good_qty(self):
+        """Фактически годное количество: принято минус выделенный брак."""
+        return sum(line.good_qty() for line in self.lines)
+
     def removed_zero_items(self):
         import json
 

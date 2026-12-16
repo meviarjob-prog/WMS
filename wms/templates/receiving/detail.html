@@ -224,8 +224,9 @@
   {% elif can_edit_defect %}
   <p class="text-muted small mb-2">Впишите брак по всем нужным строкам и нажмите «Завершить приемку» один раз — страница не перезагружается после каждой строки. Кнопка «✓ Готово» у отдельной строки тоже подхватит вписанный по ней брак.</p>
   {% endif %}
+  {% set show_quality_totals = doc.status in ('sorting', 'completed') %}
   <table class="table table-sm d-none d-md-table">
-    <thead><tr><th>Товар</th><th>Короб</th><th>По накладной</th><th>Кол-во</th><th>{% if doc.status in ('sorting', 'completed') %}Брак{% endif %}</th>{% if doc.status == 'sorting' %}<th>Статус</th>{% endif %}</tr></thead>
+    <thead><tr><th>Товар</th><th>Короб</th><th>По накладной</th><th>{{ 'Принято' if show_quality_totals else 'Кол-во' }}</th>{% if show_quality_totals %}<th>Брак</th><th>Годное</th>{% else %}<th></th>{% endif %}{% if doc.status == 'sorting' %}<th>Статус</th>{% endif %}</tr></thead>
     <tbody>
     {% for line in lines %}
       {% set eq = line.expected_qty %}
@@ -271,11 +272,13 @@
           {% elif line.line_completed_at %}
             <span class="text-muted">{{ line.defect_qty }}</span>
           {% elif can_edit_defect %}
-            <input type="number" name="defect_qty_{{ line.id }}" form="sortingCompleteForm" step="0.001" min="0" max="{{ line.qty }}" value="{{ line.defect_qty }}" class="form-control form-control-sm" style="width:90px">
+            <input type="number" name="defect_qty_{{ line.id }}" form="sortingCompleteForm" step="0.001" min="0" max="{{ line.qty }}" value="{{ line.defect_qty }}"
+                   class="form-control form-control-sm defect-qty-input" data-line-id="{{ line.id }}" data-accepted="{{ line.qty }}" data-initial="{{ line.defect_qty or 0 }}" style="width:90px">
           {% else %}
             <span class="text-muted">{{ line.defect_qty }}</span>
           {% endif %}
         </td>
+        <td class="text-success fw-semibold good-qty-value" data-line-id="{{ line.id }}" data-unit=" {{ line.nomenclature.unit }}">{{ line.good_qty() }} {{ line.nomenclature.unit }}</td>
         <td style="min-width:110px">
           {% if line.box_id %}
             <span class="text-muted small">в коробе</span>
@@ -297,18 +300,27 @@
           </form>
         </td>
         <td>{% if line.defect_qty %}<span class="text-danger">{{ line.defect_qty }}</span>{% else %}<span class="text-muted">—</span>{% endif %}</td>
+        <td class="text-success fw-semibold">{{ line.good_qty() }}</td>
         {% else %}
         <td>{{ line.qty }} {{ line.nomenclature.unit }}</td>
         <td>{% if line.defect_qty %}<span class="text-danger">{{ line.defect_qty }}</span>{% else %}<span class="text-muted">—</span>{% endif %}</td>
+        {% if show_quality_totals %}<td class="text-success fw-semibold">{{ line.good_qty() }}</td>{% endif %}
         {% endif %}
       </tr>
     {% else %}
-      <tr><td colspan="6" class="text-muted">Позиций еще нет</td></tr>
+      <tr><td colspan="{{ 7 if doc.status == 'sorting' else 6 if show_quality_totals else 5 }}" class="text-muted">Позиций еще нет</td></tr>
     {% endfor %}
     </tbody>
     {% if lines %}
     <tfoot>
-      <tr class="fw-bold"><td>Итого</td><td></td><td></td><td>{{ doc.total_qty() }}</td><td></td>{% if doc.status == 'sorting' %}<td></td>{% endif %}</tr>
+      <tr class="fw-bold">
+        <td>Итого</td><td></td><td>{{ doc.total_expected_qty() }}</td><td>{{ doc.total_qty() }}</td>
+        {% if show_quality_totals %}
+          <td class="text-danger total-defect-qty" data-base-defect="{{ doc.total_defect_qty() }}">{{ doc.total_defect_qty() }}</td>
+          <td class="text-success total-good-qty" data-accepted-total="{{ doc.total_qty() }}">{{ doc.total_good_qty() }}</td>
+        {% else %}<td></td>{% endif %}
+        {% if doc.status == 'sorting' %}<td></td>{% endif %}
+      </tr>
     </tfoot>
     {% endif %}
   </table>
@@ -347,19 +359,22 @@
           </div>
           {% elif doc.status == 'sorting' %}
           <div class="small text-end">
-            <div>{{ line.qty }} {{ line.nomenclature.unit }}</div>
+            <div>Принято: {{ line.qty }} {{ line.nomenclature.unit }}</div>
             {% if line.box_id %}
               <span class="text-muted">брак не подлежит</span>
             {% elif line.line_completed_at %}
+              <div class="text-danger">Брак: {{ line.defect_qty }}</div>
               <span class="badge bg-success">Готово</span>
             {% elif can_edit_defect %}
               <div class="d-flex gap-1 align-items-center mt-1">
                 <span class="text-muted">брак:</span>
-                <input type="number" name="defect_qty_{{ line.id }}" form="sortingCompleteForm" step="0.001" min="0" max="{{ line.qty }}" value="{{ line.defect_qty }}" class="form-control form-control-sm" style="width:4.5em">
+                <input type="number" name="defect_qty_{{ line.id }}" form="sortingCompleteForm" step="0.001" min="0" max="{{ line.qty }}" value="{{ line.defect_qty }}"
+                       class="form-control form-control-sm defect-qty-input" data-line-id="{{ line.id }}" data-accepted="{{ line.qty }}" data-initial="{{ line.defect_qty or 0 }}" style="width:4.5em">
               </div>
             {% else %}
               <span class="text-muted">брак: {{ line.defect_qty }}</span>
             {% endif %}
+            <div class="text-success fw-semibold good-qty-value" data-line-id="{{ line.id }}" data-prefix="Годное: ">Годное: {{ line.good_qty() }}</div>
             {% if not line.box_id and not line.line_completed_at and can_edit_defect %}
               <button type="submit" form="sortingCompleteForm" formaction="{{ url_for('receiving.complete_line', doc_id=doc.id, line_id=line.id) }}"
                       class="btn btn-sm btn-outline-success mt-1"
@@ -374,11 +389,13 @@
                       onclick="return confirm('Изменить количество задним числом? Разница перенесется на фактический остаток (или короб). Отменить нельзя.');">✓</button>
             </form>
             {% if line.defect_qty %}<div class="text-danger mt-1">брак: {{ line.defect_qty }}</div>{% endif %}
+            <div class="text-success fw-semibold">Годное: {{ line.good_qty() }}</div>
           </div>
           {% else %}
           <div class="small text-end">
-            <div>{{ line.qty }} {{ line.nomenclature.unit }}</div>
+            <div>{{ 'Принято: ' if show_quality_totals else '' }}{{ line.qty }} {{ line.nomenclature.unit }}</div>
             {% if line.defect_qty %}<div class="text-danger">брак: {{ line.defect_qty }}</div>{% endif %}
+            {% if show_quality_totals %}<div class="text-success fw-semibold">Годное: {{ line.good_qty() }}</div>{% endif %}
           </div>
           {% endif %}
         </div>
@@ -387,8 +404,20 @@
       <div class="list-group-item text-muted">Позиций еще нет</div>
     {% endfor %}
     {% if lines %}
-      <div class="list-group-item fw-bold d-flex justify-content-between">
-        <span>Итого</span><span>{{ doc.total_qty() }}</span>
+      <div class="list-group-item fw-bold">
+        {% if show_quality_totals %}
+        <div class="d-flex flex-wrap justify-content-between gap-2">
+          <span>По накладной: {{ doc.total_expected_qty() }}</span>
+          <span>Принято: {{ doc.total_qty() }}</span>
+          <span class="text-danger">Брак: <span class="total-defect-qty" data-base-defect="{{ doc.total_defect_qty() }}">{{ doc.total_defect_qty() }}</span></span>
+          <span class="text-success">Годное: <span class="total-good-qty" data-accepted-total="{{ doc.total_qty() }}">{{ doc.total_good_qty() }}</span></span>
+        </div>
+        {% else %}
+        <div class="d-flex flex-wrap justify-content-between gap-2">
+          <span>По накладной: {{ doc.total_expected_qty() }}</span>
+          <span>Текущее количество: {{ doc.total_qty() }}</span>
+        </div>
+        {% endif %}
       </div>
     {% endif %}
   </div>
@@ -434,6 +463,57 @@
         .forEach((other) => {
           if (other !== input) other.value = input.value;
         });
+    });
+  });
+
+  // В таблице и мобильном списке одна и та же строка разбраковки
+  // отрисована дважды. Синхронизируем поля брака и сразу показываем
+  // принятое минус брак, чтобы сотрудник видел фактическое годное
+  // количество еще до завершения приемки.
+  function formatReceivingQty(value) {
+    const rounded = Math.round(value * 1000) / 1000;
+    return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+  }
+
+  function updateDefectTotals() {
+    const firstInputByLine = new Map();
+    document.querySelectorAll(".defect-qty-input").forEach((input) => {
+      if (!firstInputByLine.has(input.dataset.lineId)) firstInputByLine.set(input.dataset.lineId, input);
+    });
+    let delta = 0;
+    firstInputByLine.forEach((input) => {
+      const current = parseFloat(input.value) || 0;
+      const initial = parseFloat(input.dataset.initial) || 0;
+      delta += current - initial;
+    });
+    const baseNode = document.querySelector(".total-defect-qty");
+    if (!baseNode) return;
+    const totalDefect = (parseFloat(baseNode.dataset.baseDefect) || 0) + delta;
+    document.querySelectorAll(".total-defect-qty").forEach((node) => {
+      node.textContent = formatReceivingQty(totalDefect);
+    });
+    document.querySelectorAll(".total-good-qty").forEach((node) => {
+      const accepted = parseFloat(node.dataset.acceptedTotal) || 0;
+      node.textContent = formatReceivingQty(Math.max(accepted - totalDefect, 0));
+    });
+  }
+
+  document.querySelectorAll(".defect-qty-input").forEach((input) => {
+    input.addEventListener("input", () => {
+      document
+        .querySelectorAll('.defect-qty-input[data-line-id="' + input.dataset.lineId + '"]')
+        .forEach((other) => {
+          if (other !== input) other.value = input.value;
+        });
+      const defect = parseFloat(input.value) || 0;
+      const accepted = parseFloat(input.dataset.accepted) || 0;
+      const good = formatReceivingQty(Math.max(accepted - defect, 0));
+      document
+        .querySelectorAll('.good-qty-value[data-line-id="' + input.dataset.lineId + '"]')
+        .forEach((node) => {
+          node.textContent = (node.dataset.prefix || "") + good + (node.dataset.unit || "");
+        });
+      updateDefectTotals();
     });
   });
 

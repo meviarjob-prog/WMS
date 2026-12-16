@@ -2,6 +2,7 @@
 {% block title %}Накладная {{ doc.number }}{% endblock %}
 {% block content %}
 {% set can_edit_defect = doc.status == 'sorting' and (doc.is_from_invoice_import() or current_user.is_admin) %}
+{% set show_quality_totals = doc.status in ('sorting', 'completed') %}
 <p><a href="{{ url_for('receiving.list_documents') }}">&larr; Приемка</a></p>
 
 <h4 class="mb-1">Накладная № {{ doc.number }}</h4>
@@ -119,7 +120,8 @@
         <div class="d-flex align-items-center gap-1">
           <span class="text-muted small">Брак:</span>
           <input type="number" name="defect_qty_{{ line.id }}" form="sortingCompleteForm" inputmode="decimal" step="0.001" min="0" max="{{ line.qty }}"
-                 value="{{ line.defect_qty }}" class="form-control form-control-sm" style="width:4.5em">
+                 value="{{ line.defect_qty }}" class="form-control form-control-sm defect-qty-input"
+                 data-line-id="{{ line.id }}" data-accepted="{{ line.qty }}" data-initial="{{ line.defect_qty or 0 }}" style="width:4.5em">
         </div>
       {% else %}
         <span class="text-muted small">Брак: {{ line.defect_qty }}</span>
@@ -129,10 +131,12 @@
                 class="btn btn-sm btn-outline-success"
                 onclick="return confirm('Завершить строку «{{ line.nomenclature.name }}»? Отменить нельзя.');">✓ Готово</button>
       {% endif %}
+      <span class="text-success small fw-semibold good-qty-value" data-line-id="{{ line.id }}">Годное: {{ line.good_qty() }}</span>
     </div>
-    {% elif doc.status == 'completed' and line.defect_qty %}
+    {% elif doc.status == 'completed' %}
     <div class="d-flex align-items-center justify-content-end gap-2 mt-1">
-      <span class="text-danger small">Брак: {{ line.defect_qty }}</span>
+      <span class="text-danger small">Брак: {{ line.defect_qty or 0 }}</span>
+      <span class="text-success small fw-semibold">Годное: {{ line.good_qty() }}</span>
     </div>
     {% endif %}
   </div>
@@ -140,6 +144,18 @@
   <div class="list-group-item text-muted">Позиций еще нет</div>
 {% endfor %}
 </div>
+{% if lines %}
+<div class="card card-body py-2 px-3 mt-3 fw-semibold">
+  <div class="d-flex flex-wrap justify-content-between gap-2">
+    <span>По накладной: {{ doc.total_expected_qty() }}</span>
+    <span>Принято: {{ doc.total_qty() }}</span>
+    {% if show_quality_totals %}
+    <span class="text-danger">Брак: <span class="total-defect-qty" data-base-defect="{{ doc.total_defect_qty() }}">{{ doc.total_defect_qty() }}</span></span>
+    <span class="text-success">Годное: <span class="total-good-qty" data-accepted-total="{{ doc.total_qty() }}">{{ doc.total_good_qty() }}</span></span>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -193,6 +209,37 @@
     if (qtyInput) qtyInput.addEventListener("input", updateMismatch);
     if (qtyInput) qtyInput.addEventListener("change", save);
     if (checkbox) checkbox.addEventListener("change", save);
+  });
+
+  function formatReceivingQty(value) {
+    const rounded = Math.round(value * 1000) / 1000;
+    return String(rounded);
+  }
+
+  function updateDefectTotals() {
+    let delta = 0;
+    document.querySelectorAll(".defect-qty-input").forEach((input) => {
+      delta += (parseFloat(input.value) || 0) - (parseFloat(input.dataset.initial) || 0);
+    });
+    const baseNode = document.querySelector(".total-defect-qty");
+    if (!baseNode) return;
+    const totalDefect = (parseFloat(baseNode.dataset.baseDefect) || 0) + delta;
+    document.querySelectorAll(".total-defect-qty").forEach((node) => {
+      node.textContent = formatReceivingQty(totalDefect);
+    });
+    document.querySelectorAll(".total-good-qty").forEach((node) => {
+      node.textContent = formatReceivingQty(Math.max((parseFloat(node.dataset.acceptedTotal) || 0) - totalDefect, 0));
+    });
+  }
+
+  document.querySelectorAll(".defect-qty-input").forEach((input) => {
+    input.addEventListener("input", () => {
+      const good = Math.max((parseFloat(input.dataset.accepted) || 0) - (parseFloat(input.value) || 0), 0);
+      document.querySelectorAll('.good-qty-value[data-line-id="' + input.dataset.lineId + '"]').forEach((node) => {
+        node.textContent = "Годное: " + formatReceivingQty(good);
+      });
+      updateDefectTotals();
+    });
   });
 </script>
 {% endblock %}
