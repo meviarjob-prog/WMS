@@ -1,8 +1,11 @@
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user
+from sqlalchemy import func
 
 from ..extensions import db
-from ..models import Box, Cell, ShipmentPlanLine, UnplacedStock, Warehouse, Zone
+from ..models import (
+    Box, Cell, MarketplaceReturn, ShipmentPlanLine, UnplacedStock, Warehouse, Zone,
+)
 from ..utils.numbering import next_number
 from ..utils.shipment_plan_import import canonical_marketplace_city
 
@@ -229,8 +232,20 @@ def list_warehouses():
         row[0] for row in db.session.query(ShipmentPlanLine.warehouse_id).distinct()
     }
     warehouses = Warehouse.query.order_by(Warehouse.code).all()
+    return_quantities = dict(
+        db.session.query(
+            MarketplaceReturn.current_warehouse_id,
+            func.coalesce(func.sum(MarketplaceReturn.quantity), 0),
+        )
+        .join(Warehouse, Warehouse.id == MarketplaceReturn.current_warehouse_id)
+        .filter(MarketplaceReturn.current_warehouse_id.isnot(None))
+        .filter(Warehouse.code.in_(("RETURN_PVZ", "RETURN_CHARITY", "RETURN_DISPOSAL")))
+        .group_by(MarketplaceReturn.current_warehouse_id)
+        .all()
+    )
     for wh in warehouses:
         wh.in_current_plan = wh.marketplace is None or wh.id in active_city_warehouse_ids
+        wh.return_quantity = float(return_quantities.get(wh.id, 0) or 0)
     # Сопоставление с 1С — и для складов-городов маркетплейсов, и для
     # собственных складов (см. чат: для перемещений между собственными
     # складами в 1С должен подтягиваться нужный склад). Собственные — первыми.

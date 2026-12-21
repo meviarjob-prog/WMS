@@ -36,13 +36,14 @@
     <div class="card p-3">
       <h5>Список складов</h5>
       <table class="table d-none d-md-table">
-        <thead><tr><th>Код</th><th>Наименование</th><th>Адрес</th><th>Статус</th><th>План отгрузок</th><th></th></tr></thead>
+        <thead><tr><th>Код</th><th>Наименование</th><th>Адрес</th><th>Возвраты</th><th>Статус</th><th>План отгрузок</th><th></th></tr></thead>
         <tbody>
         {% for wh in warehouses %}
           <tr>
             <td>{{ wh.code }}</td>
             <td>{% if wh.marketplace %}<span class="badge bg-secondary">{{ wh.marketplace_label() }}</span> {% endif %}{{ wh.name }}</td>
             <td>{{ wh.address or '' }}</td>
+            <td>{% if wh.return_quantity %}<b>{{ wh.return_quantity|qty }} шт.</b>{% else %}<span class="text-muted">—</span>{% endif %}</td>
             <td>{% if wh.is_active %}<span class="badge bg-success">Активен</span>{% else %}<span class="badge bg-secondary">Отключен</span>{% endif %}</td>
             <td>
               {% if wh.marketplace %}
@@ -69,7 +70,7 @@
             </td>
           </tr>
         {% else %}
-          <tr><td colspan="6" class="text-muted">Склады еще не созданы</td></tr>
+          <tr><td colspan="7" class="text-muted">Склады еще не созданы</td></tr>
         {% endfor %}
         </tbody>
       </table>
@@ -82,6 +83,7 @@
               {% if wh.is_active %}<span class="badge bg-success">Активен</span>{% else %}<span class="badge bg-secondary">Отключен</span>{% endif %}
             </div>
             {% if wh.address %}<div class="small text-muted">{{ wh.address }}</div>{% endif %}
+            {% if wh.return_quantity %}<div class="small">Возвраты: <b>{{ wh.return_quantity|qty }} шт.</b></div>{% endif %}
             <div class="d-flex justify-content-between align-items-center mt-1 gap-2">
               <div>
                 {% if wh.marketplace %}

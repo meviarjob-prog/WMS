@@ -70,6 +70,7 @@ SECTIONS = [
     ("production", "Производство"),
     ("reports", "Отчеты"),
     ("shipment_plan", "План отгрузок"),
+    ("marketplace_returns", "Возвраты маркетплейсов"),
 ]
 SECTION_CODES = {code for code, _ in SECTIONS}
 
@@ -258,6 +259,11 @@ class User(UserMixin, db.Model):
         """Раздел не из SECTIONS (например, служебные api/boxes/labels) не
         ограничивается этим механизмом вообще — управляются им только
         разделы верхнего меню."""
+        # Закрытый раздел разработки: проверяем до is_admin, чтобы его не
+        # видели даже администраторы. Доступ получает только специальная
+        # учетная запись с ролью developer, которая не назначается через UI.
+        if section == "marketplace_returns":
+            return self.role == "developer"
         if self.is_admin or section not in SECTION_CODES:
             return True
         if self.is_fulfillment_only():
@@ -463,6 +469,128 @@ class Nomenclature(db.Model):
 
     def __repr__(self):
         return f"<Nomenclature {self.sku} {self.name}>"
+
+
+class MarketplaceReturn(db.Model):
+    """Возврат, который маркетплейс уже доставил в ПВЗ и продавец может
+    забрать. Это отдельный оперативный остаток: до решения кладовщика он не
+    попадает ни в короба, ни в :class:`UnplacedStock`.
+
+    ``external_id`` уникален только внутри площадки. ``sticker_code`` — код,
+    который сотрудник реально сканирует на ТСД (стикер WB/Ozon).
+    """
+
+    __tablename__ = "marketplace_returns"
+    __table_args__ = (
+        db.UniqueConstraint("marketplace", "external_id", name="uq_marketplace_return_external"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    marketplace = db.Column(db.String(20), nullable=False, index=True)
+    external_id = db.Column(db.String(160), nullable=False)
+    sticker_code = db.Column(db.String(160), nullable=True, index=True)
+    tracking_number = db.Column(db.String(160), nullable=True, index=True)
+    order_number = db.Column(db.String(160), nullable=True, index=True)
+    posting_number = db.Column(db.String(160), nullable=True)
+
+    nomenclature_id = db.Column(db.Integer, db.ForeignKey("nomenclature.id"), nullable=True)
+    product_name = db.Column(db.String(500), nullable=True)
+    offer_id = db.Column(db.String(160), nullable=True)
+    marketplace_product_id = db.Column(db.String(160), nullable=True)
+    product_barcode = db.Column(db.String(100), nullable=True, index=True)
+    size = db.Column(db.String(50), nullable=True)
+    quantity = db.Column(db.Float, nullable=False, default=1)
+
+    reason = db.Column(db.String(500), nullable=True)
+    return_type = db.Column(db.String(200), nullable=True)
+    status_code = db.Column(db.String(100), nullable=True)
+    status_name = db.Column(db.String(300), nullable=True)
+    pickup_point = db.Column(db.String(500), nullable=True)
+    available_at = db.Column(db.DateTime, nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=True)
+    source_updated_at = db.Column(db.DateTime, nullable=True)
+
+    # Забор из ПВЗ переводит единицу на специальный склад RETURN_PVZ.
+    picked_up_at = db.Column(db.DateTime, nullable=True)
+    picked_up_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    current_warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id"), nullable=True)
+
+    # Решение принимается после сканирования стикера через ТСД.
+    decision = db.Column(db.String(40), nullable=True)
+    decision_comment = db.Column(db.String(1000), nullable=True)
+    decided_at = db.Column(db.DateTime, nullable=True)
+    decided_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+
+    is_active = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    raw_payload = db.Column(db.Text, nullable=True)
+    first_seen_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    last_seen_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    nomenclature = db.relationship("Nomenclature")
+    current_warehouse = db.relationship("Warehouse", foreign_keys=[current_warehouse_id])
+    picked_up_by = db.relationship("User", foreign_keys=[picked_up_by_id])
+    decided_by = db.relationship("User", foreign_keys=[decided_by_id])
+
+    def marketplace_label(self):
+        return {"wb": "Wildberries", "ozon": "Ozon"}.get(self.marketplace, self.marketplace)
+
+    def workflow_status(self):
+        if self.decision:
+            return "Обработан"
+        if self.picked_up_at:
+            return "На проверке"
+        return "Ожидает забора из ПВЗ"
+
+
+class MarketplaceReturnMovement(db.Model):
+    """Одна складская операция с возвратом для истории и обмена с 1С.
+
+    В отличие от обычного MovementDocument строка содержит одну товарную
+    единицу, а не короб. Это позволяет не создавать фиктивные короба и не
+    зачислять возвраты в неразмещенный остаток.
+    """
+
+    __tablename__ = "marketplace_return_movements"
+    __table_args__ = (
+        db.UniqueConstraint("return_id", "operation", name="uq_return_movement_operation"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    return_id = db.Column(db.Integer, db.ForeignKey("marketplace_returns.id"), nullable=False, index=True)
+    operation = db.Column(db.String(40), nullable=False)  # pickup / sale / charity / disposal / review
+    from_warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id"), nullable=True)
+    to_warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id"), nullable=False)
+    nomenclature_id = db.Column(db.Integer, db.ForeignKey("nomenclature.id"), nullable=True)
+    quantity = db.Column(db.Float, nullable=False, default=1)
+    performed_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    synced_to_1c_at = db.Column(db.DateTime, nullable=True, index=True)
+    sync_warning = db.Column(db.String(1000), nullable=True)
+
+    marketplace_return = db.relationship(
+        "MarketplaceReturn", backref=db.backref("movements", cascade="all, delete-orphan")
+    )
+    from_warehouse = db.relationship("Warehouse", foreign_keys=[from_warehouse_id])
+    to_warehouse = db.relationship("Warehouse", foreign_keys=[to_warehouse_id])
+    nomenclature = db.relationship("Nomenclature")
+    performed_by = db.relationship("User")
+
+
+class MarketplaceReturnSync(db.Model):
+    """Последний результат фоновой/ручной загрузки по каждой площадке."""
+
+    __tablename__ = "marketplace_return_syncs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    marketplace = db.Column(db.String(20), nullable=False, index=True)
+    started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    received_count = db.Column(db.Integer, nullable=False, default=0)
+    created_count = db.Column(db.Integer, nullable=False, default=0)
+    updated_count = db.Column(db.Integer, nullable=False, default=0)
+    error = db.Column(db.String(2000), nullable=True)
 
 
 class UnplacedStock(db.Model):

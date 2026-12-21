@@ -232,6 +232,10 @@
               </form>
             </td>
             <td style="min-width:200px">
+              {% if u.role == 'developer' %}
+                <span class="badge bg-dark">Разработчик</span>
+                <div class="text-muted small">закрытый раздел возвратов МП</div>
+              {% else %}
               <form method="post" action="{{ url_for('auth.update_role', user_id=u.id) }}" class="d-flex gap-1">
                 <select name="role" class="form-select form-select-sm" {% if u.id == current_user.id and not u.is_admin %}disabled{% endif %}>
                   <option value="warehouse" {% if u.role == 'warehouse' %}selected{% endif %}>Склад (полный доступ)</option>
@@ -243,6 +247,7 @@
                 <button type="submit" class="btn btn-sm btn-outline-secondary">✓</button>
                 {% endif %}
               </form>
+              {% endif %}
             </td>
             <td style="min-width:120px">
               <form method="post" action="{{ url_for('auth.update_shift_minutes', user_id=u.id) }}" class="d-flex gap-1">

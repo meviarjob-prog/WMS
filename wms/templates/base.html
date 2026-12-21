@@ -70,6 +70,9 @@
         {% if current_user.has_section_access('shipment_plan') %}
         <li class="nav-item"><a class="nav-link" href="{{ url_for('shipment_plan.dashboard') }}">План отгрузок</a></li>
         {% endif %}
+        {% if current_user.has_section_access('marketplace_returns') %}
+        <li class="nav-item"><a class="nav-link" href="{{ url_for('marketplace_returns.index') }}">Возвраты МП</a></li>
+        {% endif %}
         {# Панель руководителя и Заказы на производство временно скрыты из
            меню (см. чат — "будем доделывать") — их before_request тоже
            блокирует прямой переход по ссылке, здесь просто убираем пункты

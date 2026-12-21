@@ -139,7 +139,11 @@ def ozon_request(client_id, api_key, path, payload=None, _sleep=time.sleep, time
 
     def _wait(seconds):
         left = _left()
-        _sleep(min(seconds, MAX_RETRY_WAIT) if left is None else max(min(seconds, MAX_RETRY_WAIT, left), 0))
+        _sleep(
+            min(seconds, MAX_RETRY_WAIT)
+            if left is None
+            else min(seconds, MAX_RETRY_WAIT, max(left, 0), 0.05)
+        )
 
     for attempt in range(max_retries):
         left = _left()
@@ -293,6 +297,43 @@ def fetch_postings(client_id, api_key, days_back=30):
         if not data.get("has_next") or not cursor:
             break
         body["cursor"] = cursor
+    return result
+
+
+def fetch_returns_at_pickup_points(client_id, api_key, days_back=180):
+    """Возвраты FBO/FBS, которые уже прибыли в место выдачи продавцу.
+
+    Ozon называет этот визуальный статус ``ArrivedAtReturnPlace``. Период
+    оставляем в запросе, чтобы метод не просматривал бесконечную историю,
+    а окончательную проверку статуса делаем локально: в разных версиях
+    ответа ``visual_status`` бывает строкой либо объектом.
+    """
+    now = datetime.now(timezone.utc)
+    body = {
+        "filter": {
+            "logistic_return_date": {
+                "time_from": utc_iso(now - timedelta(days=days_back)),
+                "time_to": utc_iso(now + timedelta(days=1)),
+            },
+            # Официальный фильтр Ozon: возврат уже прибыл в место выдачи
+            # продавцу. Так "в пути" не попадет в WMS даже при изменении
+            # локализованного названия статуса в ответе.
+            "visual_status_name": "ArrivedAtReturnPlace",
+        },
+        "limit": 500,
+        "last_id": 0,
+    }
+    result = []
+    while True:
+        data = ozon_request(client_id, api_key, "/v1/returns/list", body)
+        rows = data.get("returns") or []
+        result.extend(rows)
+        if not data.get("has_next") or not rows:
+            break
+        last = rows[-1].get("id")
+        if not last or str(last) == str(body.get("last_id")):
+            break
+        body["last_id"] = last
     return result
 
 

@@ -59,6 +59,29 @@ def test_admin_bypasses_section_restriction(db, client, admin_user):
     assert client.get("/movement/").status_code == 200
 
 
+def test_marketplace_returns_is_developer_only(db, client, admin_user):
+    """Закрытый раздел не должен открываться администратору или обычному
+    сотруднику; специальная роль разработчика открывает его напрямую."""
+    _login_as(client, admin_user)
+    admin_response = client.get("/marketplace-returns/")
+    assert admin_response.status_code == 302
+    assert "/" == admin_response.headers["Location"]
+
+    developer = User.query.filter_by(role="developer").first()
+    assert developer is not None
+    assert developer.has_section_access("marketplace_returns")
+
+
+def test_developer_role_is_not_assignable_from_role_update(db, client_logged_in):
+    user = _make_staff_user()
+    response = client_logged_in.post(
+        f"/users/{user.id}/role", data={"role": "developer"}, follow_redirects=True
+    )
+    assert response.status_code == 200
+    assert User.query.get(user.id).role == "warehouse"
+    assert "Некорректная роль" in response.get_data(as_text=True)
+
+
 def test_nav_hides_restricted_sections(db, client):
     user = _make_staff_user(allowed_sections="movement")
     _login_as(client, user)

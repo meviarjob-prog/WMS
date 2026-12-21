@@ -742,6 +742,41 @@ def _bootstrap_admin():
     print("=" * 60)
 
 
+def _bootstrap_developer():
+    """Создает закрытую учетную запись разработчика один раз.
+
+    Роль намеренно не выдается из интерфейса пользователей. Пароль берется
+    из WMS_DEVELOPER_PASSWORD (его задает deploy/setup.sh); если переменная
+    отсутствует, генерируется случайный пароль и печатается в консоль первого
+    запуска, чтобы его можно было сохранить вне репозитория.
+    """
+    from .models import User
+
+    username = os.environ.get("WMS_DEVELOPER_USERNAME", "developer").strip() or "developer"
+    if User.query.filter_by(role="developer").first() or User.query.filter_by(username=username).first():
+        return
+
+    password = os.environ.get("WMS_DEVELOPER_PASSWORD", "").strip() or secrets.token_urlsafe(12)
+    developer = User(
+        username=username,
+        full_name="Разработчик",
+        role="developer",
+        is_admin=False,
+        allowed_sections="marketplace_returns",
+    )
+    developer.set_password(password)
+    db.session.add(developer)
+    db.session.commit()
+
+    print("=" * 60)
+    print("Создан закрытый пользователь разработчика:")
+    print(f"  Логин:  {username}")
+    print(f"  Пароль: {password}")
+    print("Доступ: только раздел «Возвраты маркетплейсов».")
+    print("Сохраните пароль — повторно он не показывается.")
+    print("=" * 60)
+
+
 # Эндпоинты вне приемки/перемещений, доступные роли "фулфилмент" (см. чат:
 # видят свой склад, печатают стикеры своих коробов, видят общую номенклатуру,
 # при приемке подтягивается вся номенклатура). Только чтение и печать; кто
@@ -818,6 +853,7 @@ def create_app(config_class=Config):
     from .blueprints.marketplace_export import bp as marketplace_export_bp
     from .blueprints.management import bp as management_bp
     from .blueprints.mvb import bp as mvb_bp
+    from .blueprints.marketplace_returns import bp as marketplace_returns_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(main_bp)
@@ -842,6 +878,7 @@ def create_app(config_class=Config):
     app.register_blueprint(marketplace_export_bp, url_prefix="/marketplace-export")
     app.register_blueprint(management_bp, url_prefix="/management")
     app.register_blueprint(mvb_bp, url_prefix="/mvb")
+    app.register_blueprint(marketplace_returns_bp, url_prefix="/marketplace-returns")
 
     with app.app_context(), _startup_lock(app):
         from . import models  # noqa: F401
@@ -857,7 +894,13 @@ def create_app(config_class=Config):
             _seed_mvb_default_prices()
             _seed_mvb_default_schedules()
         _bootstrap_admin()
+        _bootstrap_developer()
         bootstrap_categories()
+        # Демо-база намеренно содержит только обезличенные «Склад 1/2/3»;
+        # служебные склады возвратов создаются только в боевой WMS.
+        if not app.config.get("DEMO_MODE"):
+            from .blueprints.marketplace_returns import ensure_return_warehouses
+            ensure_return_warehouses()
 
     @login_manager.user_loader
     def load_user(user_id):

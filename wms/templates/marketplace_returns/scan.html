@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Обработка возврата{% endblock %}
+{% block content %}
+<h1 class="h3">Обработка возврата через ТСД</h1>
+<p class="text-muted">Сканируйте стикер Ozon или Wildberries на уже забранном возврате.</p>
+<form method="post" class="input-group input-group-lg mb-4" style="max-width:720px">
+  <input id="returnScan" class="form-control" name="barcode" value="{{ code }}" placeholder="Стикер возврата" autocomplete="off" autofocus required>
+  <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#returnScan">📷</button>
+  <button class="btn btn-primary">Найти</button>
+</form>
+
+{% if record %}
+<div class="card mb-3" style="max-width:900px"><div class="card-body">
+  <div class="d-flex justify-content-between"><h2 class="h5">{{ record.nomenclature.name if record.nomenclature else (record.product_name or 'Товар не сопоставлен') }}</h2><span class="badge bg-secondary">{{ record.marketplace_label() }}</span></div>
+  <dl class="row mb-0">
+    <dt class="col-sm-4">Штрихкод товара</dt><dd class="col-sm-8 fs-5 font-monospace">{{ record.product_barcode or 'не передан' }}</dd>
+    <dt class="col-sm-4">Размер</dt><dd class="col-sm-8">{{ record.size or '—' }}</dd>
+    <dt class="col-sm-4">Заказ</dt><dd class="col-sm-8">{{ record.order_number or '—' }}</dd>
+    <dt class="col-sm-4">Количество</dt><dd class="col-sm-8">{{ record.quantity|qty }} шт.</dd>
+    <dt class="col-sm-4">Причина возврата</dt><dd class="col-sm-8">{{ record.reason or '—' }}</dd>
+  </dl>
+</div></div>
+
+<form method="post" action="{{ url_for('marketplace_returns.decide', return_id=record.id) }}" class="card" style="max-width:900px">
+  <div class="card-body">
+    <h2 class="h5">Что сделать с товаром?</h2>
+    {% for code, label in decisions.items() %}
+    <div class="form-check mb-2"><input class="form-check-input" type="radio" name="decision" value="{{ code }}" id="d{{ code }}" required><label class="form-check-label" for="d{{ code }}">{{ label }}</label></div>
+    {% endfor %}
+    <div class="mt-3"><label class="form-label">Склад для возврата в продажу</label>
+      <select class="form-select" name="sale_warehouse_id"><option value="">Выберите склад</option>{% for w in sale_warehouses %}<option value="{{ w.id }}">{{ w.name }}</option>{% endfor %}</select>
+    </div>
+    <div class="mt-3"><label class="form-label">Комментарий</label><textarea class="form-control" name="comment" rows="2"></textarea></div>
+    <button class="btn btn-success btn-lg mt-3">Подтвердить решение</button>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

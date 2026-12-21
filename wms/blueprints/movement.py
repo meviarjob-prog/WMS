@@ -1215,6 +1215,51 @@ def _revert_line_effects(doc, line):
     box.status = "stored" if line.from_cell_id else "open"
 
 
+@bp.route("/<int:doc_id>/lines/<int:line_id>/mark-not-delivered", methods=["POST"])
+def mark_line_not_delivered(doc_id, line_id):
+    """Явно помечает выбранный короб как недовезённый.
+
+    Автоматическая отметка ставится при сверке акта маркетплейса, но после
+    восстановления состава короба администратору иногда нужно зафиксировать
+    тот же факт вручную. Состав ``BoxItem`` не меняем. Для уже завершённого,
+    но ещё не принятого документа возвращаем короб на склад-отправитель — это
+    тот же физический эффект, что и при автоматической отметке недовоза.
+    """
+    if not current_user.is_admin:
+        abort(403)
+
+    doc = MovementDocument.query.get_or_404(doc_id)
+    line = MovementLine.query.filter_by(id=line_id, document_id=doc.id).first_or_404()
+
+    if doc.received_at is not None:
+        flash(
+            "Приемка уже зафиксирована. Сначала верните документ в работу, "
+            "затем отметьте недовезённый короб.",
+            "danger",
+        )
+        return redirect(url_for("movement.detail", doc_id=doc.id))
+    if line.not_delivered:
+        flash(f"Короб {line.box.box_number} уже отмечен как недовезённый", "warning")
+        return redirect(url_for("movement.detail", doc_id=doc.id))
+
+    if doc.status == "completed":
+        _revert_line_effects(doc, line)
+    elif doc.status not in ("draft", "collected"):
+        flash("Недовоз можно отметить только до приемки документа", "danger")
+        return redirect(url_for("movement.detail", doc_id=doc.id))
+
+    line.not_delivered = True
+    if doc.synced_to_1c_at is not None:
+        doc.composition_changed_at = datetime.utcnow()
+    db.session.commit()
+    flash(
+        f"Короб {line.box.box_number} отмечен как недовезённый. "
+        "Состав короба сохранён, в итоговое принятое количество он не входит.",
+        "success",
+    )
+    return redirect(url_for("movement.detail", doc_id=doc.id))
+
+
 def _movement_doc_for_box_correction(box_id):
     """Последний уже выгруженный в 1С документ перемещения, в котором сейчас
     числится этот короб (по последней строке на этот box_id) — если после

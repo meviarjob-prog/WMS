@@ -194,6 +194,19 @@ else
   echo "    $ENV_FILE уже существует, оставляю как есть."
 fi
 
+# Закрытая учетная запись разработчика не настраивается через интерфейс.
+# Генерируем пароль только один раз и сохраняем его root-only вне репозитория;
+# приложение прочитает его при первом запуске и создаст роль developer.
+if ! grep -q '^WMS_DEVELOPER_PASSWORD=' "$ENV_FILE"; then
+  DEVELOPER_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')"
+  printf '\nWMS_DEVELOPER_USERNAME=developer\nWMS_DEVELOPER_PASSWORD=%s\n' "$DEVELOPER_PASSWORD" >> "$ENV_FILE"
+  printf 'Логин: developer\nПароль: %s\n' "$DEVELOPER_PASSWORD" > /root/wms-developer-credentials.txt
+  chmod 600 /root/wms-developer-credentials.txt
+  echo "    Создан закрытый пользователь developer. Пароль сохранен в /root/wms-developer-credentials.txt"
+else
+  echo "    Пароль developer уже задан в $ENV_FILE, оставляю как есть."
+fi
+
 echo "==> Настраиваю systemd-сервис..."
 cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
@@ -215,6 +228,38 @@ EOF
 
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
+
+echo "==> Настраиваю автоматическое обновление возвратов маркетплейсов..."
+cat > "/etc/systemd/system/${SERVICE_NAME}-returns-sync.service" <<EOF
+[Unit]
+Description=WMS marketplace returns synchronization
+After=network-online.target ${SERVICE_NAME}.service
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+WorkingDirectory=$APP_DIR
+EnvironmentFile=$ENV_FILE
+ExecStart=$APP_DIR/.venv/bin/flask --app wsgi:app marketplace_returns sync
+EOF
+
+cat > "/etc/systemd/system/${SERVICE_NAME}-returns-sync.timer" <<EOF
+[Unit]
+Description=Update Ozon/WB returns in WMS every hour
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now "${SERVICE_NAME}-returns-sync.timer"
 
 echo "==> Настраиваю nginx..."
 cat > "/etc/nginx/sites-available/${SERVICE_NAME}" <<EOF

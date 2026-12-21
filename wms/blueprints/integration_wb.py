@@ -24,6 +24,7 @@ _SCOPE_BITS = {
 }
 _TOKEN_TYPES = {1: "базовый", 2: "тестовый", 3: "персональный", 4: "сервисный"}
 SUPPLIES_BIT = 10
+ANALYTICS_BIT = 2
 READ_ONLY_BIT = 30
 
 
@@ -47,6 +48,7 @@ def describe_token(token):
         "type": _TOKEN_TYPES.get(payload.get("acc"), "неизвестный"),
         "categories": [name for bit, name in _SCOPE_BITS.items() if scope >> bit & 1],
         "has_supplies": bool(scope >> SUPPLIES_BIT & 1),
+        "has_analytics": bool(scope >> ANALYTICS_BIT & 1),
         "read_only": bool(scope >> READ_ONLY_BIT & 1),
         "expires": datetime.utcfromtimestamp(exp) if exp else None,
         "test": bool(payload.get("t")),
@@ -76,6 +78,8 @@ def settings():
         flash("Токен WB API сохранен", "success")
         if not info["has_supplies"]:
             flash("В токене нет категории «Поставки» — проверка приемки WB с ним работать не будет", "warning")
+        if not info["has_analytics"]:
+            flash("В токене нет категории «Аналитика» — возвраты WB загружаться не будут", "warning")
         return redirect(url_for("integration_wb.settings"))
     token = get_wb_token()
     return render_template(

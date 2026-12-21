@@ -18,7 +18,7 @@ from sqlalchemy import func
 from ..extensions import db
 from ..models import (
     AppSetting, InventoryDocument, MovementDocument, OneCQuantityCheck,
-    ReceivingDocument, SupplierReturn,
+    ReceivingDocument, SupplierReturn, MarketplaceReturnMovement,
 )
 
 bp = Blueprint("integration_1c", __name__)
@@ -145,6 +145,9 @@ def settings():
     ).count()
     pending_receiving_adjustments = len(_receiving_adjustments_export())
     pending_movement_corrections = len(_movement_corrections_candidates())
+    pending_marketplace_return_movements = MarketplaceReturnMovement.query.filter_by(
+        synced_to_1c_at=None
+    ).count()
 
     return render_template(
         "integration_1c/settings.html",
@@ -154,6 +157,7 @@ def settings():
         pending_supplier_returns=pending_supplier_returns,
         pending_receiving_adjustments=pending_receiving_adjustments,
         pending_movement_corrections=pending_movement_corrections,
+        pending_marketplace_return_movements=pending_marketplace_return_movements,
     )
 
 
@@ -210,6 +214,32 @@ def _inventory_payload(doc):
             }
             for line in doc.lines
         ],
+    }
+
+
+def _marketplace_return_movement_payload(movement):
+    """Движение одной единицы возврата в форме обычного перемещения для
+    существующей процедуры 1С ``СоздатьПеремещениеТоваров``."""
+    ret = movement.marketplace_return
+    nomenclature = movement.nomenclature or ret.nomenclature
+    if movement.from_warehouse:
+        from_warehouse = _warehouse_name_for_1c(movement.from_warehouse)
+    else:
+        from_warehouse = "ПВЗ Wildberries" if ret.marketplace == "wb" else "ПВЗ Ozon"
+    barcode = nomenclature.barcode if nomenclature else (ret.product_barcode or "")
+    name = nomenclature.name if nomenclature else (ret.product_name or "Возврат маркетплейса")
+    return {
+        "id": movement.id,
+        "number": f"RET-{movement.id}",
+        "date": movement.created_at.isoformat(),
+        "from_warehouse": from_warehouse,
+        "to_warehouse": _warehouse_name_for_1c(movement.to_warehouse),
+        "marketplace_request_number": ret.order_number or "",
+        "comment": (
+            f"WMS: возврат {ret.marketplace_label()}, стикер {ret.sticker_code or ret.external_id}; "
+            f"операция {movement.operation}"
+        ),
+        "lines": [{"barcode": barcode, "name": name, "qty": movement.quantity}],
     }
 
 
@@ -732,6 +762,9 @@ def export():
 
     movements = _pending_movements_query().order_by(MovementDocument.id).all()
     inventories = _pending_inventories_query().order_by(InventoryDocument.id).all()
+    return_movements = MarketplaceReturnMovement.query.filter_by(
+        synced_to_1c_at=None
+    ).order_by(MarketplaceReturnMovement.id).all()
 
     return jsonify(
         {
@@ -741,6 +774,9 @@ def export():
             "supplier_returns": _supplier_returns_export(),
             "receiving_adjustments": _receiving_adjustments_export(),
             "movement_corrections": _movement_corrections_export(),
+            "marketplace_return_movements": [
+                _marketplace_return_movement_payload(item) for item in return_movements
+            ],
         }
     )
 
@@ -882,6 +918,14 @@ def export_confirm():
     for doc in confirmed_movement_corrections:
         doc.composition_changed_at = None
 
+    marketplace_return_movement_ids = data.get("marketplace_return_movement_ids") or []
+    confirmed_marketplace_return_movements = MarketplaceReturnMovement.query.filter(
+        MarketplaceReturnMovement.id.in_(marketplace_return_movement_ids),
+        MarketplaceReturnMovement.synced_to_1c_at.is_(None),
+    ).all()
+    for item in confirmed_marketplace_return_movements:
+        item.synced_to_1c_at = now
+
     db.session.commit()
     return jsonify(
         {
@@ -893,6 +937,7 @@ def export_confirm():
                 "receiving_adjustments": len(confirmed_receiving_adjustments),
                 "movement_corrections": len(confirmed_movement_corrections),
                 "quantity_mismatches": quantity_mismatches,
+                "marketplace_return_movements": len(confirmed_marketplace_return_movements),
             },
         }
     )

@@ -160,6 +160,17 @@ GET /integrations/1c/api/export
       "comment": "WMS: возврат по приемке НАКЛ-001234",
       "lines": [{"barcode": "4600000000015", "name": "Свитер", "qty": 2.0}]
     }
+  ],
+  "marketplace_return_movements": [
+    {
+      "id": 31,
+      "number": "RET-31",
+      "date": "2026-12-21T10:15:00",
+      "from_warehouse": "Возврат из ПВЗ",
+      "to_warehouse": "Благотворительность",
+      "comment": "WMS: возврат Wildberries, стикер 55393548680; операция charity",
+      "lines": [{"barcode": "2045928210177", "name": "Свитер", "qty": 1.0}]
+    }
   ]
 }
 ```
@@ -177,6 +188,7 @@ POST /integrations/1c/api/export/confirm
   "movement_ids": [12],
   "inventory_ids": [3],
   "supplier_return_ids": [7],
+  "marketplace_return_movement_ids": [31],
   "movement_warnings": {"12": "строка 3 не сопоставлена (barcode=\"...\"), пропущена"}
 }
 ```

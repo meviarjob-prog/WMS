@@ -235,6 +235,12 @@
         <td>
           <a href="{{ url_for('boxes.detail', box_id=line.box.id) }}"><b>{{ line.box.box_number }}</b></a>
           {% if line.not_delivered %}<span class="badge bg-danger ms-1" title="Короб есть в документе, но не принят маркетплейсом">Недовезён</span>{% endif %}
+          {% if current_user.is_admin and not doc.received_at and not line.not_delivered %}
+          <form method="post" action="{{ url_for('movement.mark_line_not_delivered', doc_id=doc.id, line_id=line.id) }}" class="d-inline ms-1"
+                onsubmit="return confirm('Пометить короб {{ line.box.box_number }} как недовезённый? Состав короба сохранится, а короб будет исключён из принятого количества.');">
+            <button type="submit" class="btn btn-sm btn-outline-danger py-0" title="Зафиксировать недовоз этого короба">Недовезён</button>
+          </form>
+          {% endif %}
           <div><a target="_blank" href="{{ url_for('labels.box_label', box_id=line.box.id) }}">🖨 этикетка</a></div>
         </td>
         <td>

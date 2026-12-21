@@ -21,6 +21,7 @@ import time
 import requests
 
 WB_SUPPLIES_API_BASE = "https://supplies-api.wildberries.ru"
+WB_ANALYTICS_API_BASE = "https://seller-analytics-api.wildberries.ru"
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3
 MAX_RETRY_WAIT = 65
@@ -78,13 +79,14 @@ _discrepancy_limiter = _Limiter(capacity=1, interval=61)
 
 
 def wb_request(token, method, path, params=None, payload=None, timeout=None, max_retries=None,
-               deadline=None, limiter=None, _sleep=time.sleep):
+               deadline=None, limiter=None, _sleep=time.sleep, base_url=None,
+               allow_no_content=False):
     if not token:
         raise WbApiError("WB API не настроен — укажите токен на странице «Обмен с WB»")
     timeout = REQUEST_TIMEOUT if timeout is None else timeout
     max_retries = MAX_RETRIES if max_retries is None else max_retries
     limiter = limiter or _general_limiter
-    url = f"{WB_SUPPLIES_API_BASE}{path}"
+    url = f"{base_url or WB_SUPPLIES_API_BASE}{path}"
     headers = {"Authorization": token, "Accept": "application/json"}
     last_error = None
     for attempt in range(max_retries):
@@ -106,6 +108,8 @@ def wb_request(token, method, path, params=None, payload=None, timeout=None, max
                 return resp.json()
             except ValueError as exc:
                 raise WbApiError(f"{path}: WB API вернул не-JSON ответ") from exc
+        if allow_no_content and resp.status_code == 204:
+            return {}
         if resp.status_code == 429 or resp.status_code >= 500:
             retry = resp.headers.get("X-Ratelimit-Retry") or resp.headers.get("Retry-After")
             try:
@@ -174,3 +178,49 @@ def fetch_wb_supply_discrepancies(token, supply_id, **kw):
     kw.setdefault("limiter", _discrepancy_limiter)
     data = wb_request(token, "GET", f"/api/supplies/v1/discrepancies/{int(supply_id)}", **kw)
     return data if isinstance(data, list) else []
+
+
+def fetch_wb_returns_at_pickup_points(token, date_from, date_to, **kw):
+    """Активные возвраты, уже находящиеся в ПВЗ и готовые к забору.
+
+    Отчёт может содержать и строку ``В пути в ПВЗ``. Она намеренно
+    отбрасывается: в WMS нужны только физически доступные возвраты.
+    """
+    rows = []
+    offset = 0
+    while True:
+        data = wb_request(
+            token,
+            "GET",
+            "/api/analytics/v1/item-returns",
+            params={
+                "dateFrom": date_from,
+                "dateTo": date_to,
+                "status": "active",
+                "limit": 1000,
+                "offset": offset,
+                "locale": "ru",
+            },
+            base_url=WB_ANALYTICS_API_BASE,
+            allow_no_content=True,
+            **kw,
+        )
+        report = data.get("report") or []
+        for row in report:
+            status = str(row.get("returnStatus") or "").casefold().replace("ё", "е")
+            # WB не публикует отдельный машинный enum; используем локализованный
+            # статус отчёта. Формулировки менялись, поэтому принимаем и явные
+            # статусы готовности, но всегда исключаем товар, который ещё в пути.
+            arrived = (
+                "пвз" in status
+                or "готов к выдаче" in status
+                or "ожидает получения" in status
+                or "прибыл" in status
+            )
+            if arrived and "в пути" not in status:
+                rows.append(row)
+        offset += len(report)
+        total = int(data.get("count") or 0)
+        if not report or len(report) < 1000 or (total and offset >= total):
+            break
+    return rows

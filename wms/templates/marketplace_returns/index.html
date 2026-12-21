@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Возвраты маркетплейсов{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="h3 mb-1">Возвраты маркетплейсов</h1>
+    <div class="text-muted">Только товары, которые уже находятся в ПВЗ и готовы к забору</div>
+  </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-primary" href="{{ url_for('marketplace_returns.scan') }}">📱 Обработка через ТСД</a>
+    {% if current_user.is_admin or current_user.role == 'developer' %}
+    <form method="post" action="{{ url_for('marketplace_returns.manual_sync') }}">
+      <button class="btn btn-outline-primary">↻ Обновить из Ozon и WB</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="row g-2 mb-3">
+  {% for code, label in [('wb', 'Wildberries'), ('ozon', 'Ozon')] %}
+  {% set s = syncs[code] %}
+  <div class="col-md-6"><div class="card h-100"><div class="card-body py-2">
+    <b>{{ label }}</b>
+    {% if s %}
+      <span class="text-muted ms-2">{{ s.finished_at|msk if s.finished_at else s.started_at|msk }}</span>
+      {% if s.error %}<div class="text-danger small">{{ s.error }}</div>
+      {% else %}<div class="text-success small">Получено {{ s.received_count }}, новых {{ s.created_count }}</div>{% endif %}
+    {% else %}<div class="text-muted small">Синхронизация ещё не запускалась</div>{% endif %}
+  </div></div></div>
+  {% endfor %}
+</div>
+
+<form class="row g-2 mb-3" method="get">
+  <div class="col-md-5"><input class="form-control" name="q" value="{{ q }}" placeholder="Стикер, заказ, товар, артикул или штрихкод"></div>
+  <div class="col-md-2"><select class="form-select" name="marketplace">
+    <option value="">Все площадки</option>
+    <option value="wb" {% if selected_marketplace == 'wb' %}selected{% endif %}>Wildberries</option>
+    <option value="ozon" {% if selected_marketplace == 'ozon' %}selected{% endif %}>Ozon</option>
+  </select></div>
+  <div class="col-md-2"><select class="form-select" name="state">
+    <option value="active" {% if state == 'active' %}selected{% endif %}>Актуальные</option>
+    <option value="archive" {% if state == 'archive' %}selected{% endif %}>Завершённые</option>
+    <option value="all" {% if state == 'all' %}selected{% endif %}>Все</option>
+  </select></div>
+  <div class="col-md-3"><button class="btn btn-outline-secondary">Найти</button> <a class="btn btn-link" href="{{ url_for('marketplace_returns.index') }}">Сбросить</a></div>
+</form>
+
+<div class="table-responsive"><table class="table table-sm table-hover align-middle">
+  <thead><tr><th>Площадка</th><th>Стикер / заказ</th><th>Товар</th><th>ПВЗ</th><th>Срок</th><th>Статус WMS</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr>
+    <td><span class="badge {{ 'bg-primary' if r.marketplace == 'ozon' else '' }}"{% if r.marketplace == 'wb' %} style="background:#7c3aed"{% endif %}>{{ r.marketplace_label() }}</span></td>
+    <td><div class="font-monospace">{{ r.sticker_code or '—' }}</div><small class="text-muted">заказ {{ r.order_number or '—' }}</small></td>
+    <td><b>{{ r.nomenclature.name if r.nomenclature else (r.product_name or 'Товар не сопоставлен') }}</b>
+      <div class="small">ШК: {{ r.product_barcode or '—' }}{% if r.size %} · размер {{ r.size }}{% endif %} · {{ r.quantity|qty }} шт.</div>
+      {% if r.reason %}<div class="text-muted small">Причина: {{ r.reason }}</div>{% endif %}
+    </td>
+    <td>{{ r.pickup_point or '—' }}<div class="small text-muted">{{ r.status_name or r.status_code or '' }}</div></td>
+    <td>{{ r.expires_at|msk if r.expires_at else '—' }}</td>
+    <td>{{ r.workflow_status() }}{% if r.current_warehouse %}<div class="small text-muted">{{ r.current_warehouse.name }}</div>{% endif %}</td>
+    <td class="text-end">
+      {% if not r.picked_up_at and r.is_active %}
+      <form method="post" action="{{ url_for('marketplace_returns.pickup', return_id=r.id) }}" onsubmit="return confirm('Подтвердить забор этого возврата из ПВЗ?')">
+        <button class="btn btn-sm btn-success">Забрали из ПВЗ</button>
+      </form>
+      {% elif r.picked_up_at and not r.decision %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('marketplace_returns.scan') }}">Проверить</a>{% endif %}
+    </td>
+  </tr>
+  {% else %}<tr><td colspan="7" class="text-center text-muted py-5">Возвратов по выбранным условиям нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}
