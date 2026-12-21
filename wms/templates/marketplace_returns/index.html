@@ -45,6 +45,30 @@
   <div class="col-md-3"><button class="btn btn-outline-secondary">Найти</button> <a class="btn btn-link" href="{{ url_for('marketplace_returns.index') }}">Сбросить</a></div>
 </form>
 
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <b>Остатки на складе «Возврат из ПВЗ»</b>
+    <span class="badge bg-secondary">{{ stock_rows|length }}</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm mb-0 align-middle">
+      <thead><tr><th>Стикер</th><th>Товар</th><th>Штрихкод</th><th>Кол-во</th><th>Площадка</th><th></th></tr></thead>
+      <tbody>
+      {% for r in stock_rows %}
+      <tr>
+        <td class="font-monospace">{{ r.sticker_code or '—' }}</td>
+        <td>{{ r.nomenclature.name if r.nomenclature else (r.product_name or 'Товар не сопоставлен') }}</td>
+        <td class="font-monospace">{{ r.product_barcode or '—' }}</td>
+        <td>{{ r.quantity|qty }}</td>
+        <td>{{ r.marketplace_label() }}</td>
+        <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('marketplace_returns.scan', barcode=r.sticker_code) }}">Обработать</a></td>
+      </tr>
+      {% else %}<tr><td colspan="6" class="text-center text-muted py-3">На складе возвратов пока нет товаров</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
 <div class="table-responsive"><table class="table table-sm table-hover align-middle">
   <thead><tr><th>Площадка</th><th>Стикер / заказ</th><th>Товар</th><th>ПВЗ</th><th>Срок</th><th>Статус WMS</th><th></th></tr></thead>
   <tbody>

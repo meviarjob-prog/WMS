@@ -2,12 +2,36 @@
 {% block title %}Обработка возврата{% endblock %}
 {% block content %}
 <h1 class="h3">Обработка возврата через ТСД</h1>
-<p class="text-muted">Сканируйте стикер Ozon или Wildberries на уже забранном возврате.</p>
-<form method="post" class="input-group input-group-lg mb-4" style="max-width:720px">
+<p class="text-muted">Сканируйте стикер Ozon или Wildberries. Поиск запускается автоматически после сканирования.</p>
+<form id="returnScanForm" method="post" class="input-group input-group-lg mb-4" style="max-width:720px">
   <input id="returnScan" class="form-control" name="barcode" value="{{ code }}" placeholder="Стикер возврата" autocomplete="off" autofocus required>
   <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#returnScan">📷</button>
-  <button class="btn btn-primary">Найти</button>
+  <button class="btn btn-primary" type="submit">Найти</button>
 </form>
+
+<script>
+(() => {
+  const input = document.getElementById('returnScan');
+  const form = document.getElementById('returnScanForm');
+  if (!input || !form) return;
+  let timer;
+  const submit = () => {
+    if (input.value.trim()) form.requestSubmit();
+  };
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      submit();
+    }
+  });
+  // Некоторые ТСД не отправляют Enter: ждём окончания быстрой серии
+  // символов и запускаем тот же поиск без нажатия кнопки.
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    if (input.value.trim().length >= 8) timer = setTimeout(submit, 250);
+  });
+})();
+</script>
 
 {% if record %}
 <div class="card mb-3" style="max-width:900px"><div class="card-body">
@@ -34,5 +58,11 @@
     <button class="btn btn-success btn-lg mt-3">Подтвердить решение</button>
   </div>
 </form>
+{% endif %}
+{% if processed_record %}
+<div class="alert alert-warning" style="max-width:900px">
+  Возврат уже обработан: {{ decisions.get(processed_record.decision, processed_record.decision) }}.
+  Повторное перемещение заблокировано.
+</div>
 {% endif %}
 {% endblock %}

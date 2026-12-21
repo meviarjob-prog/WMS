@@ -144,6 +144,36 @@ def test_pickup_and_tsd_decision_do_not_create_unplaced_stock(client_logged_in, 
     assert MarketplaceReturnMovement.query.filter_by(return_id=record.id, operation="pickup").count() == 1
     assert UnplacedStock.query.count() == 0
 
+
+def test_scan_finds_current_return_before_manual_pickup_and_decision_picks_it_up(client_logged_in, db):
+    item = _item()
+    record = _return(item)
+
+    response = client_logged_in.post("/marketplace-returns/scan", data={"barcode": "STICKER-1"})
+    assert response.status_code == 200
+    assert "2045928210177" in response.get_data(as_text=True)
+
+    response = client_logged_in.post(
+        f"/marketplace-returns/{record.id}/decision",
+        data={"decision": "charity"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    db.session.refresh(record)
+    assert record.picked_up_at is not None
+    assert record.current_warehouse.code == "RETURN_CHARITY"
+    assert MarketplaceReturnMovement.query.filter_by(return_id=record.id, operation="pickup").count() == 1
+
+
+def test_index_shows_return_warehouse_stock(client_logged_in, db):
+    item = _item()
+    record = _return(item)
+    client_logged_in.post(f"/marketplace-returns/{record.id}/pickup")
+    response = client_logged_in.get("/marketplace-returns/")
+    assert response.status_code == 200
+    assert "Остатки на складе «Возврат из ПВЗ»" in response.get_data(as_text=True)
+    assert "STICKER-1" in response.get_data(as_text=True)
+
     response = client_logged_in.post("/marketplace-returns/scan", data={"barcode": "STICKER-1"})
     assert response.status_code == 200
     assert "2045928210177" in response.get_data(as_text=True)

@@ -134,6 +134,9 @@ def _ozon_normalized(row):
     product = row.get("product") or {}
     exemplars = row.get("exemplars") or []
     exemplar = exemplars[0] if exemplars else {}
+    return_label = row.get("return_label") or row.get("returnLabel") or {}
+    if not isinstance(return_label, dict):
+        return_label = {}
     return_label_barcodes = (
         row.get("return_label_barcodes")
         or row.get("returnLabelBarcodes")
@@ -146,6 +149,11 @@ def _ozon_normalized(row):
         row.get("return_label_barcode")
         or row.get("returnLabelBarcode")
         or row.get("return_barcode")
+        or row.get("return_sticker")
+        or row.get("returnSticker")
+        or return_label.get("barcode")
+        or return_label.get("sticker")
+        or return_label.get("id")
         or (return_label_barcodes[0] if return_label_barcodes else None)
         or row.get("sticker_id")
         or row.get("sticker")
@@ -309,6 +317,12 @@ def index():
             MarketplaceReturn.product_barcode.ilike(like),
         ))
     rows = query.order_by(MarketplaceReturn.expires_at.asc(), MarketplaceReturn.id.desc()).limit(1000).all()
+    stock_rows = (
+        MarketplaceReturn.query.join(Warehouse, MarketplaceReturn.current_warehouse_id == Warehouse.id)
+        .filter(Warehouse.code == "RETURN_PVZ", MarketplaceReturn.decision.is_(None))
+        .order_by(MarketplaceReturn.updated_at.desc(), MarketplaceReturn.id.desc())
+        .limit(1000).all()
+    )
     syncs = {}
     for name in ("wb", "ozon"):
         syncs[name] = MarketplaceReturnSync.query.filter_by(marketplace=name).order_by(
@@ -316,7 +330,7 @@ def index():
         ).first()
     return render_template(
         "marketplace_returns/index.html", rows=rows, state=state,
-        selected_marketplace=marketplace, q=q, syncs=syncs,
+        selected_marketplace=marketplace, q=q, syncs=syncs, stock_rows=stock_rows,
     )
 
 
@@ -367,13 +381,16 @@ def pickup(return_id):
 
 def _find_by_scan(code):
     return MarketplaceReturn.query.filter(
-        MarketplaceReturn.picked_up_at.isnot(None),
+        MarketplaceReturn.is_active.is_(True),
         MarketplaceReturn.decision.is_(None),
         or_(
             MarketplaceReturn.sticker_code == code,
             MarketplaceReturn.tracking_number == code,
             MarketplaceReturn.external_id == code,
             MarketplaceReturn.posting_number == code,
+            MarketplaceReturn.product_barcode == code,
+            MarketplaceReturn.offer_id == code,
+            MarketplaceReturn.marketplace_product_id == code,
         ),
     ).order_by(MarketplaceReturn.id.desc()).first()
 
@@ -381,33 +398,66 @@ def _find_by_scan(code):
 @bp.route("/scan", methods=["GET", "POST"])
 def scan():
     record = None
-    code = ""
+    processed_record = None
+    code = request.args.get("barcode", "").strip()
     if request.method == "POST":
         code = request.form.get("barcode", "").strip()
         record = _find_by_scan(code)
         if record is None:
-            flash("Забранный возврат с таким стикером не найден", "danger")
+            processed_record = MarketplaceReturn.query.filter(
+                MarketplaceReturn.decision.isnot(None),
+                or_(
+                    MarketplaceReturn.sticker_code == code,
+                    MarketplaceReturn.tracking_number == code,
+                    MarketplaceReturn.external_id == code,
+                    MarketplaceReturn.posting_number == code,
+                    MarketplaceReturn.product_barcode == code,
+                    MarketplaceReturn.offer_id == code,
+                    MarketplaceReturn.marketplace_product_id == code,
+                ),
+            ).order_by(MarketplaceReturn.id.desc()).first()
+            if processed_record:
+                flash("Этот возврат уже обработан и повторно недоступен", "warning")
+            else:
+                flash("Возврат с таким стикером не найден в актуальном списке", "danger")
     sale_warehouses = Warehouse.query.filter(
         Warehouse.is_active.is_(True), ~Warehouse.code.in_(tuple(RETURN_WAREHOUSES))
     ).order_by(Warehouse.name).all()
     return render_template(
         "marketplace_returns/scan.html", record=record, code=code,
         decisions=DECISIONS, sale_warehouses=sale_warehouses,
+        processed_record=processed_record,
     )
 
 
 @bp.route("/<int:return_id>/decision", methods=["POST"])
 def decide(return_id):
     record = MarketplaceReturn.query.get_or_404(return_id)
-    if record.picked_up_at is None:
-        flash("Сначала отметьте забор возврата из ПВЗ", "danger")
-        return redirect(url_for("marketplace_returns.index"))
     if record.decision:
         flash("Решение по этому возврату уже принято", "warning")
         return redirect(url_for("marketplace_returns.scan"))
     decision = request.form.get("decision", "")
     if decision not in DECISIONS:
         abort(400)
+    # Сканирование является фактом приёма возврата в работу. Поэтому
+    # отдельная кнопка «Забрали из ПВЗ» не обязательна: если запись ещё не
+    # была отмечена вручную, сразу создаём движение на склад возвратов.
+    if record.picked_up_at is None:
+        warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+        if warehouse is None:
+            ensure_return_warehouses()
+            warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+        record.picked_up_at = datetime.utcnow()
+        record.picked_up_by_id = current_user.id
+        record.current_warehouse = warehouse
+        db.session.add(MarketplaceReturnMovement(
+            marketplace_return=record,
+            operation="pickup",
+            to_warehouse=warehouse,
+            nomenclature=record.nomenclature,
+            quantity=record.quantity,
+            performed_by=current_user,
+        ))
     if decision == "sale":
         if record.nomenclature is None:
             flash(
