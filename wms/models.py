@@ -1074,12 +1074,11 @@ class MovementDocument(db.Model):
     received_qty_snapshot = db.Column(db.Float, nullable=True)
     # False — приемка только записала расхождение, короба не трогала (так
     # теперь всегда). NULL/True — старые приемки: недовоз тогда списывался из
-    # коробов, излишек шел в неразмещенный остаток склада назначения.
+    # коробов, а излишек списывался с неразмещенного остатка отправителя.
     receipt_changed_boxes = db.Column(db.Boolean, nullable=True)
     # Приёмка подтверждена по загруженному акту приёмки маркетплейса (см.
-    # movement.receive_act): короба приведены к принятому количеству, а не
-    # принятые вовсе — сняты с перемещения и возвращены на склад-отправитель
-    # (их номера, через запятую, — receipt_returned_boxes).
+    # movement.receive_act). Номера коробов, которых не было в акте,
+    # сохраняются в документе и перечисляются здесь через запятую.
     receipt_from_act = db.Column(db.Boolean, nullable=True)
     receipt_returned_boxes = db.Column(db.Text, nullable=True)
     # "Дата поставки" — дата слота, забронированного на маркетплейсе для
@@ -1101,7 +1100,7 @@ class MovementDocument(db.Model):
     def total_item_qty(self):
         """Суммарное количество товара (штук) во всех коробах документа — не
         путать с lines.count() (это количество коробов)."""
-        box_ids = [line.box_id for line in self.lines]
+        box_ids = [line.box_id for line in self.lines if not line.not_delivered]
         if not box_ids:
             return 0
         return (
@@ -1264,6 +1263,10 @@ class MovementLine(db.Model):
     from_warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id"))
     from_cell_id = db.Column(db.Integer, db.ForeignKey("cells.id"))
     to_cell_id = db.Column(db.Integer, db.ForeignKey("cells.id"))
+    # Короб остался видимым в документе, но маркетплейс его не принял.
+    # Состав короба не меняем: отметка нужна для истории и подсветки, а в
+    # фактически принятое количество такой короб не входит.
+    not_delivered = db.Column(db.Boolean, nullable=False, default=False)
 
     box = db.relationship("Box")
     from_warehouse = db.relationship("Warehouse", foreign_keys=[from_warehouse_id])

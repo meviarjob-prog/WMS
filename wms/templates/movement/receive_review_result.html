@@ -29,7 +29,7 @@
 {% if fixed_by_boxes %}
 <div class="card p-3 mb-3 border-primary">
   <h5>📦 WB: исправлено по коробам ({{ fixed_by_boxes | length }})</h5>
-  <div class="small text-muted mb-2">По данным WB о расхождениях в каждом коробе: недоехавшие короба возвращены на склад-отправитель, количество в коробах приведено к принятому.</div>
+  <div class="small text-muted mb-2">По данным WB о расхождениях в каждом коробе: недоехавшие короба возвращены на склад-отправитель и отмечены в документе, состав коробов сохранён.</div>
   {% for entry in fixed_by_boxes %}
     <div class="border rounded p-2 mb-2">
       <div><a href="{{ url_for('movement.detail', doc_id=entry.doc.id) }}">{{ entry.doc.number }}</a> — {{ entry.doc.from_warehouse.name }} → {{ entry.doc.to_warehouse.name }}</div>

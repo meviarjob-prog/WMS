@@ -37,7 +37,7 @@
 {% if rec.missing %}
 <div class="alert alert-danger">
   <b>Не приняты вовсе — {{ rec.missing | length }} коробов</b>: их нет в акте. После подтверждения они будут
-  сняты с перемещения и возвращены на склад «{{ doc.from_warehouse.name }}», в выполнение плана не пойдут:
+  останутся в документе с отметкой «Недовезён», будут возвращены на склад «{{ doc.from_warehouse.name }}» и не войдут в принятое количество:
   <ul class="mb-0">
     {% for m in rec.missing %}<li>{{ m.box_number }} — {{ m.total | round(3) }} шт.</li>{% endfor %}
   </ul>
@@ -67,7 +67,7 @@
 
 {% if not rec.error %}
 <form method="post" action="{{ url_for('movement.receive', doc_id=doc.id) }}"
-      onsubmit="return confirm('Принять перемещение по акту? Количества в коробах будут приведены к акту{% if rec.missing %}, непринятые короба вернутся на склад-отправитель{% endif %}.');">
+      onsubmit="return confirm('Принять перемещение по акту? Состав коробов сохранится{% if rec.missing %}, непринятые короба вернутся на склад-отправитель и будут отмечены как недовезённые{% endif %}.');">
   <input type="hidden" name="act_payload" value="{{ payload_json }}">
   <button type="submit" class="btn btn-warning">✅ Подтвердить приёмку по акту</button>
   <a class="btn btn-outline-secondary" href="{{ url_for('movement.receive', doc_id=doc.id) }}">Отмена</a>

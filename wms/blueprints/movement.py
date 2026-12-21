@@ -1634,11 +1634,13 @@ def toggle_shipped(doc_id):
     )
 
 
-def _expected_qty_by_nomenclature(doc):
+def _expected_qty_by_nomenclature(doc, include_not_delivered=False):
     """Сколько какого товара по факту едет в этом перемещении — сумма по
     всем коробам документа."""
     expected = {}
     for line in doc.lines:
+        if line.not_delivered and not include_not_delivered:
+            continue
         for item in line.box.items:
             expected[item.nomenclature_id] = expected.get(item.nomenclature_id, 0) + item.qty
     return expected
@@ -1649,29 +1651,12 @@ def _apply_receipt_stock_difference(doc, nomenclature_id, expected_qty, received
     при приемке на СЦ должно менять физический остаток, а не только
     записываться).
 
-    Недовоз списывается из содержимого коробов этого перемещения (на
-    складе назначения они физически не довезли столько, сколько заявлено).
-    Излишек — обратная ситуация: со склада-отправителя физически увезли
-    больше, чем было упаковано в короб, поэтому списываем этот излишек с
-    неразмещенного остатка отправителя (а не добавляем остаток складу
-    назначения — там взялось именно оттуда, не из воздуха). Документ
-    сохраняет исходное отправленное количество в sent_qty_snapshot.
+    Состав коробов не меняется при недовозе: короб остается доступен для
+    сверки и поиска, а фактически принятое количество фиксируется в
+    расхождении и снимке документа. Излишек по-прежнему списывается с
+    неразмещенного остатка отправителя, поскольку он физически уехал сверх
+    состава коробов.
     """
-    shortage = max(expected_qty - received_qty, 0)
-    for line in doc.lines.order_by(MovementLine.id.desc()).all():
-        if shortage <= 0:
-            break
-        box_item = BoxItem.query.filter_by(
-            box_id=line.box_id, nomenclature_id=nomenclature_id
-        ).first()
-        if not box_item:
-            continue
-        take = min(box_item.qty, shortage)
-        box_item.qty -= take
-        shortage -= take
-        if box_item.qty <= 0:
-            db.session.delete(box_item)
-
     excess = max(received_qty - expected_qty, 0)
     if excess:
         UnplacedStock.consume(doc.from_warehouse_id, nomenclature_id, excess)
@@ -1679,10 +1664,11 @@ def _apply_receipt_stock_difference(doc, nomenclature_id, expected_qty, received
 
 def _revert_document_receipt(doc):
     """Отменяет учет фактической приемки перед удалением документа. Короба
-    и неразмещенный остаток возвращаются как обычно; receipt_changed_boxes
-    может быть False только у приемок, принятых в короткий период, когда
-    расхождение лишь записывалось без изменения коробов (см. чат) — для
-    них короба и тогда не трогали, поэтому и здесь их не трогаем."""
+    и неразмещенный остаток возвращаются как обычно. Для новых приемок
+    receipt_changed_boxes=False означает, что состав коробов не менялся:
+    недостачу в короб не возвращаем, но излишек, списанный с остатка
+    отправителя, возвращаем обязательно.
+    """
     current = _expected_qty_by_nomenclature(doc)
     discrepancies = {d.nomenclature_id: d for d in doc.discrepancies}
     for nomenclature_id, qty in current.items():
@@ -1693,10 +1679,9 @@ def _revert_document_receipt(doc):
         if plan_line and _shipment_is_in_plan(plan_line, doc.shipped_at or doc.completed_at):
             plan_line.fulfilled_qty = max(plan_line.fulfilled_qty - actual_qty, 0)
 
-    if doc.receipt_changed_boxes is False:
-        return
+    changed_boxes = doc.receipt_changed_boxes is not False
     for discrepancy in doc.discrepancies:
-        if discrepancy.shortage_qty():
+        if changed_boxes and discrepancy.shortage_qty():
             first_line = doc.lines.first()
             if first_line:
                 item = BoxItem.query.filter_by(
@@ -1711,7 +1696,7 @@ def _revert_document_receipt(doc):
                         nomenclature_id=discrepancy.nomenclature_id,
                         qty=discrepancy.shortage_qty(),
                     ))
-        if discrepancy.excess_qty() and doc.receipt_from_act:
+        if changed_boxes and discrepancy.excess_qty() and doc.receipt_from_act:
             # При приёмке по акту излишек был добавлен в короб — снимаем.
             left = discrepancy.excess_qty()
             for line in doc.lines.order_by(MovementLine.id.desc()).all():
@@ -1758,6 +1743,8 @@ def unreceive(doc_id):
     doc.receipt_changed_boxes = None
     doc.receipt_from_act = None
     doc.receipt_returned_boxes = None
+    for line in doc.lines:
+        line.not_delivered = False
     if doc.synced_to_1c_at is not None:
         doc.composition_changed_at = datetime.utcnow()
     db.session.commit()
@@ -1923,13 +1910,14 @@ def _reconcile_with_act(doc, act_boxes, key_to_box=None):
 
 
 def _receive_from_act(doc, payload):
-    """Приёмка по акту: короба приводятся к принятому количеству, короба,
-    которых нет в акте, снимаются с перемещения и возвращаются на
-    склад-отправитель (в план отгрузок не засчитываются). Расхождение
-    считается по оставшимся коробам; отправлено (sent_qty_snapshot) — по
-    всем исходным, поэтому в списке видно «отправлено (принято)»."""
+    """Приёмка по акту без разрушения истории состава коробов.
+
+    Короба, которых нет в акте, остаются строками перемещения, помечаются
+    ``not_delivered`` и возвращаются на склад-отправитель. Их содержимое не
+    удаляется, но в фактически принятое количество не входит.
+    """
     lines = doc.lines.order_by(MovementLine.id.asc()).all()
-    sent_total = sum(_expected_qty_by_nomenclature(doc).values())
+    sent_total = sum(_expected_qty_by_nomenclature(doc, include_not_delivered=True).values())
 
     returned = [l for l in lines if l.box.box_number not in payload]
     kept = [l for l in lines if l.box.box_number in payload]
@@ -1938,32 +1926,22 @@ def _receive_from_act(doc, payload):
     returned_numbers = [l.box.box_number for l in returned]
     for line in returned:
         _revert_line_effects(doc, line)
-        MovementCargoPlace.query.filter_by(document_id=doc.id, box_id=line.box_id).delete()
-        db.session.delete(line)
-    db.session.flush()
+        line.not_delivered = True
 
-    expected = _expected_qty_by_nomenclature(doc)
+    expected = _expected_qty_by_nomenclature(doc, include_not_delivered=True)
     received = {}
     for line in kept:
         accepted = {int(k): float(v) for k, v in payload[line.box.box_number].items()}
-        items = {it.nomenclature_id: it for it in line.box.items}
-        for nid in set(items) | set(accepted):
-            old = items[nid].qty if nid in items else 0
-            new = accepted.get(nid, 0)
-            if new > old:
-                UnplacedStock.consume(doc.from_warehouse_id, nid, new - old)
-            if nid in items:
-                if new <= 0:
-                    db.session.delete(items[nid])
-                else:
-                    items[nid].qty = new
-            elif new > 0:
-                db.session.add(BoxItem(box_id=line.box_id, nomenclature_id=nid, qty=new))
+        for nid, new in accepted.items():
             received[nid] = received.get(nid, 0) + new
 
     for nid in set(expected) | set(received):
         exp_qty = expected.get(nid, 0)
         got_qty = received.get(nid, 0)
+        # Излишек физически взят с остатка отправителя. Недовоз при этом
+        # состав коробов не меняет — он только фиксируется расхождением.
+        if got_qty > exp_qty:
+            _apply_receipt_stock_difference(doc, nid, exp_qty, got_qty)
         plan_line = ShipmentPlanLine.query.filter_by(
             warehouse_id=doc.to_warehouse_id, nomenclature_id=nid
         ).first()
@@ -1976,7 +1954,7 @@ def _receive_from_act(doc, payload):
 
     doc.sent_qty_snapshot = sent_total
     doc.received_qty_snapshot = sum(received.values())
-    doc.receipt_changed_boxes = True
+    doc.receipt_changed_boxes = False
     doc.receipt_from_act = True
     doc.receipt_returned_boxes = ", ".join(returned_numbers) or None
     doc.received_at = datetime.utcnow()
@@ -2195,7 +2173,9 @@ def _apply_receive(doc, expected, received_by_nomenclature):
     # видимом недовозе в скобках).
     doc.sent_qty_snapshot = sum(expected.values())
     doc.received_qty_snapshot = total_received_qty
-    doc.receipt_changed_boxes = True
+    # Приёмка только фиксирует фактическое количество. Состав коробов и сами
+    # короба сохраняются для истории даже при недовозе.
+    doc.receipt_changed_boxes = False
     doc.received_at = datetime.utcnow()
     db.session.commit()
     return has_discrepancy, shortage_qty, total_received_qty
@@ -2645,12 +2625,13 @@ def _return_single_box_and_accept_rest(doc, line):
     _find_single_missing_box) уже равно тому, что показал Ozon API,
     поэтому расхождение не записывается."""
     box_number = line.box.box_number
+    full_expected = _expected_qty_by_nomenclature(doc, include_not_delivered=True)
     _revert_line_effects(doc, line)
-    MovementCargoPlace.query.filter_by(document_id=doc.id, box_id=line.box_id).delete()
-    db.session.delete(line)
-    db.session.flush()
+    line.not_delivered = True
     expected = _expected_qty_by_nomenclature(doc)
     _apply_receive(doc, expected, expected)
+    doc.sent_qty_snapshot = sum(full_expected.values())
+    doc.receipt_changed_boxes = False
     doc.receipt_returned_boxes = box_number
     db.session.commit()
     return box_number

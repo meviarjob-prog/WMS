@@ -117,8 +117,8 @@
     <span class="badge bg-success">Принято МП {{ (doc.received_at|msk).strftime('%d.%m.%Y %H:%M') }}</span>
     {% if doc.total_shortage_qty() %}<span class="badge bg-warning text-dark">Недовоз {{ doc.total_shortage_qty() | qty }}</span>{% endif %}
     {% if doc.total_excess_qty() %}<span class="badge bg-info text-dark">Излишек {{ doc.total_excess_qty() | qty }}</span>{% endif %}
-    {% if doc.receipt_from_act %}<span class="badge bg-primary" title="Количества в коробах приведены к акту приёмки">По акту</span>{% endif %}
-    {% if doc.receipt_returned_boxes %}<span class="badge bg-danger" title="Не приняты, возвращены на склад-отправитель: {{ doc.receipt_returned_boxes }}">Возвращено коробов: {{ doc.receipt_returned_boxes.split(',') | length }}</span>{% endif %}
+    {% if doc.receipt_from_act %}<span class="badge bg-primary" title="Приёмка сверена по акту, состав коробов сохранён">По акту</span>{% endif %}
+    {% if doc.receipt_returned_boxes %}<span class="badge bg-danger" title="Недовезённые короба: {{ doc.receipt_returned_boxes }}">Недовезённых коробов: {{ doc.receipt_returned_boxes.split(',') | length }}</span>{% endif %}
     {% if current_user.is_admin %}
     <form method="post" action="{{ url_for('movement.unreceive', doc_id=doc.id) }}" class="d-inline"
           onsubmit="return confirm('Вернуть приемку {{ doc.number }} в работу? Принятое количество и расхождения сбросятся, приемку нужно будет отметить заново.');">
@@ -230,10 +230,11 @@
     </thead>
     <tbody>
     {% for line in lines %}
-      <tr>
+      <tr class="{{ 'table-danger' if line.not_delivered else '' }}">
         {% if can_manage_document and doc.status in ('draft', 'collected') and lines|length > 1 %}<td><input type="checkbox" name="line_ids" value="{{ line.id }}" form="splitMovementForm" class="form-check-input"></td>{% endif %}
         <td>
           <a href="{{ url_for('boxes.detail', box_id=line.box.id) }}"><b>{{ line.box.box_number }}</b></a>
+          {% if line.not_delivered %}<span class="badge bg-danger ms-1" title="Короб есть в документе, но не принят маркетплейсом">Недовезён</span>{% endif %}
           <div><a target="_blank" href="{{ url_for('labels.box_label', box_id=line.box.id) }}">🖨 этикетка</a></div>
         </td>
         <td>
@@ -242,6 +243,7 @@
           {% else %}
             <span class="text-muted">короб пуст</span>
           {% endfor %}
+          {% if line.not_delivered %}<div class="small text-danger">Состав сохранён, в принятое количество не входит</div>{% endif %}
         </td>
         <td>{{ line.from_warehouse.name if line.from_warehouse else '—' }}{% if line.from_cell %} / {{ line.from_cell.code }}{% endif %}</td>
         {% if can_edit %}
