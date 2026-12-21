@@ -17,6 +17,18 @@ NOMENCLATURE_HEADERS = [
     "Артикул (необязательно)",
 ]
 
+EMPTY_BOX_RECOVERY_HEADERS = [
+    "Короб",
+    "Перемещение",
+    "Дата перемещения",
+    "Откуда",
+    "Куда",
+    "Штрихкод",
+    "Номенклатура",
+    "Количество",
+    "Источник состава",
+]
+
 
 def _style_header(ws, headers):
     fill = PatternFill(start_color="DDEBF7", end_color="DDEBF7", fill_type="solid")
@@ -40,6 +52,111 @@ def build_nomenclature_template() -> bytes:
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()
+
+
+def export_empty_box_recovery_to_excel(rows) -> bytes:
+    """Экспортирует строки для восстановления содержимого пустых коробов.
+
+    Количество и товар оставляются пустыми, если состав не был найден во
+    внешней резервной копии. Такой файл можно заполнить и загрузить обратно
+    через административный отчет; импорт меняет только ``box_items``.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Восстановление коробов"
+    _style_header(ws, EMPTY_BOX_RECOVERY_HEADERS)
+    for row in rows:
+        doc = row.document
+        box = row.box
+        ws.append([
+            box.box_number,
+            doc.number,
+            doc.created_at,
+            doc.from_warehouse.name if doc.from_warehouse else "",
+            doc.to_warehouse.name if doc.to_warehouse else "",
+            "",
+            "",
+            "",
+            "Заполнить по резервной копии",
+        ])
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    for cell in ws["C"][1:]:
+        cell.number_format = "dd.mm.yyyy hh:mm"
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+class EmptyBoxRecoveryImportResult:
+    def __init__(self):
+        self.restored_boxes = 0
+        self.restored_qty = 0.0
+        self.skipped_boxes = 0
+        self.errors = []
+
+
+def import_empty_box_recovery_from_excel(file_stream, db, Box, BoxItem, Nomenclature):
+    """Восстанавливает позиции в пустые короба без изменения остатков.
+
+    Импорт идемпотентен: короб с уже имеющимся составом пропускается, а
+    одинаковые строки одного короба и товара суммируются перед вставкой.
+    """
+    result = EmptyBoxRecoveryImportResult()
+    try:
+        wb = load_workbook(io.BytesIO(file_stream.read()), data_only=True)
+    except Exception as exc:  # noqa: BLE001
+        result.errors.append(f"Не удалось открыть файл: {exc}")
+        return result
+
+    ws = wb.active
+    grouped = {}
+    for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
+        if not row or all(v in (None, "") for v in row):
+            continue
+        box_number = str(row[0]).strip() if len(row) > 0 and row[0] is not None else ""
+        barcode = str(row[5]).strip() if len(row) > 5 and row[5] is not None else ""
+        barcode = barcode.lstrip("'")
+        qty_value = row[7] if len(row) > 7 else None
+        if not box_number or not barcode or qty_value in (None, ""):
+            result.errors.append(f"Строка {row_idx}: нужны Короб, Штрихкод и Количество")
+            continue
+        try:
+            qty = float(qty_value)
+        except (TypeError, ValueError):
+            result.errors.append(f"Строка {row_idx}: некорректное количество '{qty_value}'")
+            continue
+        if qty <= 0:
+            result.errors.append(f"Строка {row_idx}: количество должно быть больше нуля")
+            continue
+        grouped.setdefault(box_number, {})[barcode] = grouped.setdefault(box_number, {}).get(barcode, 0) + qty
+
+    for box_number, item_rows in grouped.items():
+        box = Box.query.filter_by(box_number=box_number).first()
+        if not box:
+            result.errors.append(f"Короб {box_number}: не найден")
+            continue
+        if BoxItem.query.filter_by(box_id=box.id).first():
+            result.skipped_boxes += 1
+            result.errors.append(f"Короб {box_number}: уже содержит товар, пропущен")
+            continue
+        resolved = []
+        failed = False
+        for barcode, qty in item_rows.items():
+            item = Nomenclature.query.filter_by(barcode=barcode).first()
+            if not item:
+                result.errors.append(f"Короб {box_number}: товар со штрихкодом {barcode} не найден")
+                failed = True
+                break
+            resolved.append((item.id, qty))
+        if failed:
+            continue
+        for nomenclature_id, qty in resolved:
+            db.session.add(BoxItem(box_id=box.id, nomenclature_id=nomenclature_id, qty=qty))
+            result.restored_qty += qty
+        result.restored_boxes += 1
+    db.session.commit()
+    return result
 
 
 class ImportResult:
