@@ -2,7 +2,7 @@ import statistics
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, Response, flash, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, flash, redirect, render_template, request, url_for
 from flask_login import current_user
 
 from ..extensions import db
@@ -275,6 +275,49 @@ def movement_shortages_report():
     return render_template(
         "reports/movement_shortages.html",
         documents=documents,
+        warehouses=warehouses,
+        selected_warehouse_id=warehouse_id,
+        date_from=request.args.get("date_from", ""),
+        date_to=request.args.get("date_to", ""),
+    )
+
+
+@bp.route("/movement-empty-boxes")
+def movement_empty_boxes_report():
+    """Административный список пустых коробов, которые числятся в
+    перемещениях. Пустой короб определяется по текущему составу BoxItem,
+    поэтому отчет помогает найти документы, где короб был добавлен без товара
+    или его содержимое исчезло после операции."""
+    if not current_user.is_admin:
+        abort(403)
+
+    warehouse_id = request.args.get("warehouse_id", type=int)
+    date_from = _parse_date(request.args.get("date_from"))
+    date_to = _parse_date(request.args.get("date_to"))
+
+    query = (
+        db.session.query(MovementLine)
+        .join(MovementDocument, MovementLine.document_id == MovementDocument.id)
+        .join(Box, MovementLine.box_id == Box.id)
+        .outerjoin(BoxItem, BoxItem.box_id == Box.id)
+        .group_by(MovementLine.id)
+        .having(db.func.coalesce(db.func.sum(BoxItem.qty), 0) <= 0)
+    )
+    if warehouse_id:
+        query = query.filter(
+            (MovementDocument.from_warehouse_id == warehouse_id)
+            | (MovementDocument.to_warehouse_id == warehouse_id)
+        )
+    if date_from:
+        query = query.filter(MovementDocument.created_at >= date_from)
+    if date_to:
+        query = query.filter(MovementDocument.created_at < date_to)
+
+    lines = query.order_by(MovementDocument.created_at.desc(), MovementLine.id.desc()).all()
+    warehouses = Warehouse.query.order_by(Warehouse.code).all()
+    return render_template(
+        "reports/movement_empty_boxes.html",
+        lines=lines,
         warehouses=warehouses,
         selected_warehouse_id=warehouse_id,
         date_from=request.args.get("date_from", ""),
