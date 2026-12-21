@@ -48,13 +48,14 @@
       <tbody>
       {% for line in lines %}
         {% set doc = line.document %}
+        {% set status_labels = {'draft': 'Черновик', 'collected': 'Собрано', 'completed': 'Завершено', 'merged': 'Объединено'} %}
         <tr class="table-danger">
           <td><a href="{{ url_for('movement.detail', doc_id=doc.id) }}" class="fw-semibold">{{ doc.number }}</a></td>
           <td class="text-nowrap">{{ (doc.created_at|msk).strftime('%d.%m.%Y %H:%M') if doc.created_at else '—' }}</td>
           <td><a href="{{ url_for('boxes.detail', box_id=line.box.id) }}">{{ line.box.box_number }}</a></td>
           <td>{{ doc.from_warehouse.name }}</td>
           <td>{{ doc.to_warehouse.name }}</td>
-          <td>{{ doc.status_label() }}</td>
+          <td>{{ status_labels.get(doc.status, doc.status) }}</td>
           <td>{{ (doc.received_at|msk).strftime('%d.%m.%Y %H:%M') if doc.received_at else 'Не принята' }}</td>
         </tr>
       {% else %}
