@@ -118,7 +118,7 @@
     {% if doc.total_shortage_qty() %}<span class="badge bg-warning text-dark">Недовоз {{ doc.total_shortage_qty() | qty }}</span>{% endif %}
     {% if doc.total_excess_qty() %}<span class="badge bg-info text-dark">Излишек {{ doc.total_excess_qty() | qty }}</span>{% endif %}
     {% if doc.receipt_from_act %}<span class="badge bg-primary" title="Приёмка сверена по акту, состав коробов сохранён">По акту</span>{% endif %}
-    {% if doc.receipt_returned_boxes %}<span class="badge bg-danger" title="Недовезённые короба: {{ doc.receipt_returned_boxes }}">Недовезённых коробов: {{ doc.receipt_returned_boxes.split(',') | length }}</span>{% endif %}
+    {% if doc.receipt_returned_boxes %}<span class="badge bg-danger" title="Недовозы: {{ doc.receipt_returned_boxes }}">Недовозов: {{ doc.receipt_returned_boxes.split(',') | length }}</span>{% endif %}
     {% if current_user.is_admin %}
     <form method="post" action="{{ url_for('movement.unreceive', doc_id=doc.id) }}" class="d-inline"
           onsubmit="return confirm('Вернуть приемку {{ doc.number }} в работу? Принятое количество и расхождения сбросятся, приемку нужно будет отметить заново.');">
@@ -234,13 +234,13 @@
         {% if can_manage_document and doc.status in ('draft', 'collected') and lines|length > 1 %}<td><input type="checkbox" name="line_ids" value="{{ line.id }}" form="splitMovementForm" class="form-check-input"></td>{% endif %}
         <td>
           <a href="{{ url_for('boxes.detail', box_id=line.box.id) }}"><b>{{ line.box.box_number }}</b></a>
-          {% if line.not_delivered %}<span class="badge bg-danger ms-1" title="Короб есть в документе, но не принят маркетплейсом">Недовезён</span>{% endif %}
-          {% if current_user.is_admin and not doc.received_at and not line.not_delivered %}
+          {% if line.not_delivered %}<span class="badge bg-danger ms-1" title="Короб есть в документе, но не принят маркетплейсом">Недовоз</span>{% endif %}
+          {% if current_user.is_admin and not doc.received_at %}
           <form method="post" action="{{ url_for('movement.mark_line_not_delivered', doc_id=doc.id, line_id=line.id) }}" class="d-none d-md-inline-flex align-items-center ms-2"
-                onsubmit="return confirm('Пометить короб {{ line.box.box_number }} как недовезённый? Состав короба сохранится, а короб будет исключён из принятого количества.');">
+                onsubmit="return confirm(this.querySelector('input').checked ? 'Отметить короб {{ line.box.box_number }} как недовоз?' : 'Снять отметку недовоза с короба {{ line.box.box_number }}?');">
             <label class="form-check mb-0 small text-danger" title="Зафиксировать недовоз этого короба">
-              <input class="form-check-input" type="checkbox" onchange="if (this.form.checkValidity()) this.form.requestSubmit(); else this.checked = false;">
-              <span class="form-check-label">Недовезён</span>
+              <input class="form-check-input" type="checkbox" name="not_delivered" value="1" {% if line.not_delivered %}checked{% endif %} onchange="this.form.requestSubmit();">
+              <span class="form-check-label">Недовоз</span>
             </label>
           </form>
           {% endif %}

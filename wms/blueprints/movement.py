@@ -1217,7 +1217,7 @@ def _revert_line_effects(doc, line):
 
 @bp.route("/<int:doc_id>/lines/<int:line_id>/mark-not-delivered", methods=["POST"])
 def mark_line_not_delivered(doc_id, line_id):
-    """Явно помечает выбранный короб как недовезённый.
+    """Переключает отметку недовоза выбранного короба.
 
     Автоматическая отметка ставится при сверке акта маркетплейса, но после
     восстановления состава короба администратору иногда нужно зафиксировать
@@ -1234,29 +1234,29 @@ def mark_line_not_delivered(doc_id, line_id):
     if doc.received_at is not None:
         flash(
             "Приемка уже зафиксирована. Сначала верните документ в работу, "
-            "затем отметьте недовезённый короб.",
+            "затем отметьте короб в разделе «Недовоз».",
             "danger",
         )
         return redirect(url_for("movement.detail", doc_id=doc.id))
-    if line.not_delivered:
-        flash(f"Короб {line.box.box_number} уже отмечен как недовезённый", "warning")
-        return redirect(url_for("movement.detail", doc_id=doc.id))
-
-    if doc.status == "completed":
-        _revert_line_effects(doc, line)
+    want_not_delivered = request.form.get("not_delivered") == "1"
+    if doc.status == "completed" and doc.received_at is None:
+        if want_not_delivered and not line.not_delivered:
+            _revert_line_effects(doc, line)
+        elif not want_not_delivered and line.not_delivered:
+            # Возвращаем снятый недовоз обратно на склад назначения.
+            line.box.warehouse_id = doc.to_warehouse_id
+            line.box.warehouse_arrived_at = datetime.utcnow()
+            line.box.cell_id = line.to_cell_id
+            line.box.status = "stored" if line.to_cell_id else "open"
     elif doc.status not in ("draft", "collected"):
         flash("Недовоз можно отметить только до приемки документа", "danger")
         return redirect(url_for("movement.detail", doc_id=doc.id))
 
-    line.not_delivered = True
+    line.not_delivered = want_not_delivered
     if doc.synced_to_1c_at is not None:
         doc.composition_changed_at = datetime.utcnow()
     db.session.commit()
-    flash(
-        f"Короб {line.box.box_number} отмечен как недовезённый. "
-        "Состав короба сохранён, в итоговое принятое количество он не входит.",
-        "success",
-    )
+    flash(f"Короб {line.box.box_number}: отметка недовоза {'установлена' if want_not_delivered else 'снята'}", "success")
     return redirect(url_for("movement.detail", doc_id=doc.id))
 
 

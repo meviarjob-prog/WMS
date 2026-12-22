@@ -27,6 +27,7 @@ def test_admin_marks_completed_line_not_delivered_without_deleting_contents(db, 
 
     response = client_logged_in.post(
         f"/movement/{doc.id}/lines/{line.id}/mark-not-delivered",
+        data={"not_delivered": "1"},
         follow_redirects=True,
     )
 
@@ -36,4 +37,4 @@ def test_admin_marks_completed_line_not_delivered_without_deleting_contents(db, 
     assert line.not_delivered is True
     assert box.warehouse_id == sender.id
     assert BoxItem.query.filter_by(box_id=box.id).one().qty == 7
-    assert "Недовезён" in response.get_data(as_text=True)
+    assert "Недовоз" in response.get_data(as_text=True)
