@@ -165,6 +165,41 @@ def test_scan_finds_current_return_before_manual_pickup_and_decision_picks_it_up
     assert MarketplaceReturnMovement.query.filter_by(return_id=record.id, operation="pickup").count() == 1
 
 
+@pytest.mark.parametrize(
+    ("marketplace", "expected_source"),
+    [
+        ("ozon", "Склад Озон"),
+        ("wb", 'Склад WB ООО "ГОРСАН"'),
+    ],
+)
+def test_sticker_return_uses_marketplace_source_warehouse(
+    client_logged_in, db, marketplace, expected_source
+):
+    item = _item()
+    record = MarketplaceReturn(
+        marketplace=marketplace,
+        external_id=f"source-{marketplace}",
+        sticker_code=f"STICKER-{marketplace}",
+        product_name="Товар возврата",
+        product_barcode=item.barcode,
+        quantity=1,
+        status_name="Готов к выдаче в ПВЗ",
+        nomenclature=item,
+    )
+    db.session.add(record)
+    db.session.commit()
+
+    response = client_logged_in.post(
+        f"/marketplace-returns/{record.id}/decision",
+        data={"decision": "sale"}, follow_redirects=False,
+    )
+    assert response.status_code == 302
+    movement = MarketplaceReturnMovement.query.filter_by(
+        return_id=record.id, operation="sale"
+    ).one()
+    assert movement.from_warehouse.name == expected_source
+
+
 def test_index_shows_return_warehouse_stock(client_logged_in, db):
     item = _item()
     record = _return(item)

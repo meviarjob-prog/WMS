@@ -40,6 +40,13 @@ RETURN_SOURCE_WAREHOUSES = {
     "RETURN_SOURCE_OZON": "Склад Товары в пути Озон",
     "RETURN_SOURCE_WB": "Товар в пути WB ООО Тор-Фарм",
 }
+# Для возврата, который идентифицирован именно стикером площадки, источник
+# берём из складов, отражающих фактический маршрут возврата. Эти склады
+# отдельны от ручного выбора источника для товара без стикера.
+STICKER_SOURCE_WAREHOUSES = {
+    "STICKER_SOURCE_OZON": "Склад Озон",
+    "STICKER_SOURCE_WB": 'Склад WB ООО "ГОРСАН"',
+}
 
 DECISIONS = {
     "sale": "Вернуть в продажу",
@@ -113,6 +120,22 @@ def ensure_return_source_warehouses():
         db.session.commit()
 
 
+def ensure_sticker_source_warehouses():
+    """Создаёт источники для возвратов, распознанных по стикеру Ozon/WB."""
+    created = False
+    for code, name in STICKER_SOURCE_WAREHOUSES.items():
+        warehouse = Warehouse.query.filter_by(code=code).first()
+        if warehouse is None:
+            warehouse = Warehouse.query.filter_by(name=name).first()
+        if warehouse is None:
+            db.session.add(
+                Warehouse(code=code, name=name, is_active=True, fulfillment_1c_name=name)
+            )
+            created = True
+    if created:
+        db.session.commit()
+
+
 def _warehouse_for_return(code, name, aliases=()):
     """Находит склад назначения возврата по коду/названию и создаёт его,
     если в этой базе ещё нет сопоставления с 1С."""
@@ -127,14 +150,14 @@ def _warehouse_for_return(code, name, aliases=()):
 
 
 def _decision_source(record):
-    ensure_return_source_warehouses()
+    ensure_sticker_source_warehouses()
     if record.marketplace == "wb":
         return _warehouse_for_return(
-            "RETURN_SOURCE_WB", "Товар в пути WB ООО Тор-Фарм",
-            ('Склад WB ООО "ГОРСАН"', 'Склад WB ООО "ГОРСАНИ"'),
+            "STICKER_SOURCE_WB", 'Склад WB ООО "ГОРСАН"',
+            ('Склад WB ООО "ГОРСАНИ"',),
         )
     return _warehouse_for_return(
-        "RETURN_SOURCE_OZON", "Склад Товары в пути Озон", ("Склад Озон",)
+        "STICKER_SOURCE_OZON", "Склад Озон"
     )
 
 
