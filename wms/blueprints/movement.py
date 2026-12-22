@@ -1276,14 +1276,20 @@ def shortage_stock():
         # сверки и объясняет, почему итог уже закрыт.
         shortage = shortage_by_item.get(stock.nomenclature_id, 0)
         excess = excess_by_item.get(stock.nomenclature_id, 0)
+        # Допринятое количество уже вычтено из логического остатка склада
+        # «Недовозы» при сверке с 1С. Восстанавливаем его для отдельной
+        # колонки из баланса: недовоз − допринято − излишек = текущий итог.
+        total = stock.qty or 0
+        doprinato = shortage - excess - total
         if not stock.qty and not shortage and not excess:
             continue
         rows.append({
             "box": ", ".join(sorted(box_numbers_by_item.get(stock.nomenclature_id, set()))) or "—",
             "item": stock.nomenclature,
             "shortage": shortage,
+            "doprinato": doprinato,
             "excess": excess,
-            "total": stock.qty or 0,
+            "total": total,
         })
 
     return render_template(
@@ -1291,6 +1297,7 @@ def shortage_stock():
         warehouse=warehouse,
         rows=rows,
         total_shortage=sum(row["shortage"] for row in rows),
+        total_doprinato=sum(row["doprinato"] for row in rows),
         total_excess=sum(row["excess"] for row in rows),
         total_stock=sum(row["total"] for row in rows),
     )

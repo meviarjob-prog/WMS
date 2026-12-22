@@ -39,4 +39,5 @@ def test_shortage_stock_page_shows_box_item_discrepancy_and_net_total(db, client
     assert "Товар для недовоза" in html
     assert "4600000001" in html
     assert "Недовоз" in html
+    assert "Допринято" in html
     assert ">3<" in html
