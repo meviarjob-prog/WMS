@@ -361,18 +361,10 @@ def _upsert_rows(marketplace, rows, normalizer):
         record.last_seen_at = now
         record.raw_payload = json.dumps(source, ensure_ascii=False, default=str)
 
-    # Только возвраты, которые ещё не были забраны сотрудником, можно
-    # автоматически убрать из актуальных: локально принятый товар должен
-    # остаться в работе, даже если площадка перестала показывать его в ПВЗ.
-    stale = MarketplaceReturn.query.filter_by(
-        marketplace=marketplace, is_active=True, picked_up_at=None
-    )
-    if seen:
-        stale = stale.filter(~MarketplaceReturn.external_id.in_(seen))
-    elif rows == []:
-        # Успешный пустой полный ответ означает, что доступных возвратов нет.
-        pass
-    stale.update({MarketplaceReturn.is_active: False}, synchronize_session=False)
+    # Не убираем загруженные возвраты из списка только потому, что площадка
+    # изменила статус или временно перестала возвращать строку в API. Возврат
+    # снимается с актуального списка только фактическим сканированием и
+    # принятым решением в ТСД.
     db.session.flush()
     return created, updated
 

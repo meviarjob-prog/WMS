@@ -94,6 +94,26 @@ def test_wb_upsert_does_not_duplicate(db):
     assert record.nomenclature.name == "Товар возврата"
 
 
+def test_loaded_return_stays_active_when_marketplace_stops_returning_it(db):
+    item = _item()
+    row = {
+        "sku": item.barcode,
+        "orderId": 901,
+        "readyToReturnDt": "2026-12-20 09:14:04",
+        "returnStatus": "Готов к выдаче в ПВЗ",
+        "stickerId": "STICKER-KEEP",
+        "srid": "keep-1",
+        "subjectName": item.name,
+        "techSize": item.size,
+    }
+    _upsert_rows("wb", [row], _wb_normalized)
+    db.session.commit()
+    _upsert_rows("wb", [], _wb_normalized)
+    db.session.commit()
+    record = MarketplaceReturn.query.filter_by(external_id="keep-1").one()
+    assert record.is_active is True
+
+
 @patch("wms.utils.wb_api.wb_request")
 def test_wb_api_keeps_only_returns_already_at_pickup_point(mock_request):
     mock_request.return_value = {
