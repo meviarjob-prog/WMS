@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
+from wms.blueprints.integration_1c import _marketplace_return_movement_payload
 from wms.blueprints.marketplace_returns import _ozon_normalized, _upsert_rows, _wb_normalized
 from wms.extensions import db
 from wms.models import (
@@ -198,6 +199,28 @@ def test_sticker_return_uses_marketplace_source_warehouse(
         return_id=record.id, operation="sale"
     ).one()
     assert movement.from_warehouse.name == expected_source
+
+
+def test_return_export_falls_back_to_marketplace_product_barcode(db):
+    item = Nomenclature(sku="RET-NOBAR", barcode="", name="Товар без ШК в карточке")
+    db.session.add(item)
+    db.session.commit()
+    record = MarketplaceReturn(
+        marketplace="ozon", external_id="barcode-fallback", sticker_code="OZ-STICKER",
+        product_name="Товар возврата", product_barcode="4600999000111", quantity=1,
+        nomenclature=item,
+    )
+    db.session.add(record)
+    db.session.commit()
+    movement = MarketplaceReturnMovement(
+        marketplace_return=record, operation="sale", to_warehouse=Warehouse(code="RET-BAR", name="Основной"),
+        nomenclature=item, quantity=1,
+    )
+    db.session.add(movement)
+    db.session.commit()
+
+    payload = _marketplace_return_movement_payload(movement)
+    assert payload["lines"][0]["barcode"] == "4600999000111"
 
 
 def test_index_shows_return_warehouse_stock(client_logged_in, db):

@@ -250,9 +250,14 @@ def _movement_payload(doc):
     for return_movement in doc.marketplace_return_movements.order_by(MarketplaceReturnMovement.id.asc()).all():
         ret = return_movement.marketplace_return
         nomenclature = return_movement.nomenclature or ret.nomenclature
+        barcode = (
+            (nomenclature.barcode if nomenclature else "")
+            or ret.product_barcode
+            or ""
+        )
         lines.append(
             {
-                "barcode": nomenclature.barcode if nomenclature else (ret.product_barcode or ""),
+                "barcode": barcode,
                 "name": nomenclature.name if nomenclature else (ret.product_name or "Возврат маркетплейса"),
                 "qty": return_movement.quantity,
             }
@@ -313,7 +318,9 @@ def _marketplace_return_movement_payload(movement):
         from_warehouse = _warehouse_name_for_1c(movement.from_warehouse)
     else:
         from_warehouse = "ПВЗ Wildberries" if ret.marketplace == "wb" else "ПВЗ Ozon"
-    barcode = nomenclature.barcode if nomenclature else (ret.product_barcode or "")
+    # Для 1С нужен именно штрихкод товара. Если в сопоставленной карточке
+    # WMS он не заполнен, используем штрихкод из записи возврата МП.
+    barcode = (nomenclature.barcode if nomenclature else "") or ret.product_barcode or ""
     name = nomenclature.name if nomenclature else (ret.product_name or "Возврат маркетплейса")
     return {
         "id": movement.id,
