@@ -239,7 +239,7 @@ def _movement_payload(doc):
     to_warehouse_name = doc.to_warehouse.name if doc.to_warehouse else ""
     comment = f"WMS: {doc.number} (склад получатель: {to_warehouse_name})"
     if doc.marketplace_return_movements.count():
-        comment += " (возвраты из ПВЗ)"
+        comment += " (Возврат из ПВЗ)"
     if doc.marketplace_request_number:
         # Номер заявки на приемку у маркетплейса (вносится вручную в списке
         # перемещений, см. movement.update_marketplace_request_number) —
