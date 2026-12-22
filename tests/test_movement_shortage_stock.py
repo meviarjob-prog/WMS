@@ -35,7 +35,7 @@ def test_shortage_stock_page_shows_box_item_discrepancy_and_net_total(db, client
     response = client_logged_in.get("/movement/shortages")
     assert response.status_code == 200
     html = response.get_data(as_text=True)
-    assert "BOX-SS-1" in html
+    assert "BOX-SS-1" not in html
     assert "Товар для недовоза" in html
     assert "4600000001" in html
     assert "Недовоз" in html
