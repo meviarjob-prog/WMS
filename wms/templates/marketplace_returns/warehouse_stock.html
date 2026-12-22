@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Возвраты — {{ warehouse.name }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center gap-2 mb-3">
+  <div>
+    <a href="{{ url_for('warehouses.list_warehouses') }}">&larr; Склады</a>
+    <h1 class="h3 mb-1">Товары на складе «{{ warehouse.name }}»</h1>
+    <div class="text-muted">Полный список возвратов, числящихся на этом складе</div>
+  </div>
+  <a class="btn btn-outline-primary" href="{{ url_for('marketplace_returns.index') }}">Возвраты МП</a>
+</div>
+
+<div class="card">
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0">
+      <thead><tr><th>Площадка</th><th>Стикер</th><th>Товар</th><th>Штрихкод</th><th>Кол-во</th><th>Статус</th><th></th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>{{ r.marketplace_label() }}</td>
+        <td class="font-monospace">{{ r.sticker_code or r.external_id }}</td>
+        <td>{{ r.nomenclature.name if r.nomenclature else (r.product_name or 'Товар не сопоставлен') }}</td>
+        <td class="font-monospace">{{ r.product_barcode or '—' }}</td>
+        <td>{{ r.quantity|qty }}</td>
+        <td>{{ r.workflow_status() }}</td>
+        <td class="text-end">
+          {% if r.is_active and not r.decision %}
+          <a class="btn btn-sm btn-outline-primary" href="{{ url_for('marketplace_returns.scan', barcode=r.sticker_code) }}">Обработать</a>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="text-center text-muted py-4">На складе нет возвратов</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

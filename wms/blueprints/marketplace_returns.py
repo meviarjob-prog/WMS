@@ -428,6 +428,24 @@ def index():
     )
 
 
+@bp.route("/warehouse/<int:warehouse_id>")
+def warehouse_stock(warehouse_id):
+    """Полный список возвратов, числящихся на выбранном служебном складе."""
+    warehouse = Warehouse.query.get_or_404(warehouse_id)
+    if warehouse.code not in set(RETURN_WAREHOUSES):
+        abort(404)
+    rows = (
+        MarketplaceReturn.query.filter_by(current_warehouse_id=warehouse.id)
+        .order_by(MarketplaceReturn.updated_at.desc(), MarketplaceReturn.id.desc())
+        .all()
+    )
+    return render_template(
+        "marketplace_returns/warehouse_stock.html",
+        warehouse=warehouse,
+        rows=rows,
+    )
+
+
 @bp.route("/sync", methods=["POST"])
 def manual_sync():
     if not (current_user.is_admin or current_user.role == "developer"):

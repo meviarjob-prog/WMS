@@ -43,7 +43,7 @@
             <td>{{ wh.code }}</td>
             <td>{% if wh.marketplace %}<span class="badge bg-secondary">{{ wh.marketplace_label() }}</span> {% endif %}{{ wh.name }}</td>
             <td>{{ wh.address or '' }}</td>
-            <td>{% if wh.return_quantity %}<b>{{ wh.return_quantity|qty }} шт.</b>{% else %}<span class="text-muted">—</span>{% endif %}</td>
+            <td>{% if wh.return_quantity %}<a href="{{ url_for('marketplace_returns.warehouse_stock', warehouse_id=wh.id) }}"><b>{{ wh.return_quantity|qty }} шт.</b></a>{% else %}<span class="text-muted">—</span>{% endif %}</td>
             <td>{% if wh.is_active %}<span class="badge bg-success">Активен</span>{% else %}<span class="badge bg-secondary">Отключен</span>{% endif %}</td>
             <td>
               {% if wh.marketplace %}
@@ -83,7 +83,7 @@
               {% if wh.is_active %}<span class="badge bg-success">Активен</span>{% else %}<span class="badge bg-secondary">Отключен</span>{% endif %}
             </div>
             {% if wh.address %}<div class="small text-muted">{{ wh.address }}</div>{% endif %}
-            {% if wh.return_quantity %}<div class="small">Возвраты: <b>{{ wh.return_quantity|qty }} шт.</b></div>{% endif %}
+            {% if wh.return_quantity %}<div class="small">Возвраты: <a href="{{ url_for('marketplace_returns.warehouse_stock', warehouse_id=wh.id) }}"><b>{{ wh.return_quantity|qty }} шт.</b></a></div>{% endif %}
             <div class="d-flex justify-content-between align-items-center mt-1 gap-2">
               <div>
                 {% if wh.marketplace %}
