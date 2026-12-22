@@ -70,6 +70,8 @@ def test_marketplace_returns_is_developer_only(db, client, admin_user):
     developer = User.query.filter_by(role="developer").first()
     assert developer is not None
     assert developer.has_section_access("marketplace_returns")
+    assert developer.has_section_access("movement")
+    assert developer.can_view_movements()
 
 
 def test_developer_role_is_not_assignable_from_role_update(db, client_logged_in):

@@ -1634,6 +1634,35 @@ def delete_document(doc_id):
         for line in doc.lines:
             _revert_line_effects(doc, line)
 
+    # Документы, созданные обработкой возврата из ПВЗ, являются только
+    # группировкой решений. При удалении такой группировки возврат должен
+    # снова появиться в актуальном списке ТСД, а зачисление в обычный склад
+    # по решению «В продажу» нужно отменить.
+    return_movements = list(doc.marketplace_return_movements.all())
+    restored_returns = {}
+    for movement in return_movements:
+        record = movement.marketplace_return
+        if record is not None and movement.operation == "sale" and movement.nomenclature_id:
+            UnplacedStock.add(
+                movement.to_warehouse_id,
+                movement.nomenclature_id,
+                -(movement.quantity or 0),
+            )
+        if record is not None and record.id not in restored_returns:
+            restored_returns[record.id] = record
+            record.picked_up_at = None
+            record.picked_up_by_id = None
+            record.current_warehouse_id = None
+            record.decision = None
+            record.decision_comment = None
+            record.decided_at = None
+            record.decided_by_id = None
+            record.is_active = True
+            # Удаляем также операцию забора, чтобы повторный скан мог снова
+            # создать ее без конфликта уникальности (return_id, operation).
+            for history in list(record.movements):
+                db.session.delete(history)
+
     for source in doc.merged_from:
         # Удаляем итоговый документ объединения — исходные документы не
         # должны остаться со ссылкой на несуществующий; их содержимое уже

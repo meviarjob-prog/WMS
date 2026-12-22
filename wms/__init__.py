@@ -2,6 +2,7 @@ import contextlib
 import json
 import os
 import secrets
+from datetime import datetime
 
 from flask import Flask, current_app, flash, redirect, request, session, url_for
 from flask_login import current_user, logout_user
@@ -283,6 +284,55 @@ def _cleanup_zero_receiving_lines():
     if cleaned:
         db.session.commit()
         print(f"[schema] удалено строк с нулевым количеством в приемках по накладной: {cleaned}")
+
+
+def _backfill_shortage_stock_since_2026_12_01():
+    """Однократно пересобирает склад «Недовозы» по истории с 01.12.2026."""
+    if current_app.config.get("DEMO_MODE"):
+        return
+    from .models import (
+        AppSetting, MovementDocument, MovementLine,
+        MovementReceiptDiscrepancy, UnplacedStock, Warehouse,
+    )
+
+    marker_key = "shortage_stock_backfill_2026_12_01_v1"
+    if db.session.get(AppSetting, marker_key) is not None:
+        return
+    start = datetime(2026, 12, 1)
+    warehouse = Warehouse.query.filter_by(code="SHORTAGES").first()
+    if warehouse is None:
+        warehouse = Warehouse(code="SHORTAGES", name="Недовозы", is_active=True)
+        db.session.add(warehouse)
+        db.session.flush()
+    totals = {}
+    relevant_ids = {
+        doc.id for doc in MovementDocument.query.all()
+        if (doc.received_at and doc.received_at >= start)
+        or (doc.received_at is None and doc.created_at and doc.created_at >= start)
+    }
+    for discrepancy in MovementReceiptDiscrepancy.query.all():
+        if discrepancy.document_id in relevant_ids:
+            totals[discrepancy.nomenclature_id] = totals.get(discrepancy.nomenclature_id, 0) + (
+                discrepancy.shortage_qty() - discrepancy.excess_qty()
+            )
+    for line in MovementLine.query.filter(MovementLine.not_delivered.is_(True)).all():
+        if line.document_id not in relevant_ids or line.box is None:
+            continue
+        for item in line.box.items.all():
+            totals[item.nomenclature_id] = totals.get(item.nomenclature_id, 0) + (item.qty or 0)
+    for nomenclature_id, quantity in totals.items():
+        stock = UnplacedStock.query.filter_by(
+            warehouse_id=warehouse.id, nomenclature_id=nomenclature_id
+        ).first()
+        if stock is None:
+            db.session.add(UnplacedStock(
+                warehouse_id=warehouse.id, nomenclature_id=nomenclature_id, qty=quantity
+            ))
+        else:
+            stock.qty = quantity
+    db.session.add(AppSetting(key=marker_key, value=datetime.utcnow().isoformat()))
+    db.session.commit()
+    print(f"[migration] склад «Недовозы» пересобран с 01.12.2026: позиций {len(totals)}")
 
 
 def _ensure_indexes():
@@ -762,7 +812,7 @@ def _bootstrap_developer():
         full_name="Разработчик",
         role="developer",
         is_admin=False,
-        allowed_sections="marketplace_returns",
+        allowed_sections="marketplace_returns,movement",
     )
     developer.set_password(password)
     db.session.add(developer)
@@ -888,6 +938,7 @@ def create_app(config_class=Config):
         _ensure_columns()
         _ensure_indexes()
         _cleanup_zero_receiving_lines()
+        _backfill_shortage_stock_since_2026_12_01()
         _ensure_mvb_lines()
         _ensure_mvb_destinations()
         if not app.config.get("TESTING"):

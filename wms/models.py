@@ -231,7 +231,7 @@ class User(UserMixin, db.Model):
         return self.is_admin or self.invoice_receiving_view_allowed is True
 
     def can_view_movements(self):
-        return self.is_admin or self.movement_view_allowed is True
+        return self.is_admin or self.role == "developer" or self.movement_view_allowed is True
 
     def can_complete_movements(self):
         return self.is_admin or self.movement_complete_allowed is True
@@ -264,6 +264,8 @@ class User(UserMixin, db.Model):
         # учетная запись с ролью developer, которая не назначается через UI.
         if section == "marketplace_returns":
             return self.role == "developer"
+        if section == "movement" and self.role == "developer":
+            return True
         if self.is_admin or section not in SECTION_CODES:
             return True
         if self.is_fulfillment_only():
