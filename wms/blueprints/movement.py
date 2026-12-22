@@ -1242,8 +1242,10 @@ def mark_line_not_delivered(doc_id, line_id):
     if doc.status == "completed" and doc.received_at is None:
         if want_not_delivered and not line.not_delivered:
             _revert_line_effects(doc, line)
+            _adjust_shortage_for_box(line, 1)
         elif not want_not_delivered and line.not_delivered:
             # Возвращаем снятый недовоз обратно на склад назначения.
+            _adjust_shortage_for_box(line, -1)
             line.box.warehouse_id = doc.to_warehouse_id
             line.box.warehouse_arrived_at = datetime.utcnow()
             line.box.cell_id = line.to_cell_id
@@ -1252,6 +1254,11 @@ def mark_line_not_delivered(doc_id, line_id):
         flash("Недовоз можно отметить только до приемки документа", "danger")
         return redirect(url_for("movement.detail", doc_id=doc.id))
 
+    if want_not_delivered and not line.not_delivered and doc.status in ("draft", "collected"):
+        _adjust_shortage_for_box(line, 1)
+    elif not want_not_delivered and line.not_delivered and doc.status in ("draft", "collected"):
+        _adjust_shortage_for_box(line, -1)
+        line.box.warehouse_id = line.from_warehouse_id
     line.not_delivered = want_not_delivered
     if doc.synced_to_1c_at is not None:
         doc.composition_changed_at = datetime.utcnow()
@@ -1691,6 +1698,44 @@ def _expected_qty_by_nomenclature(doc, include_not_delivered=False):
     return expected
 
 
+SHORTAGE_WAREHOUSE_CODE = "SHORTAGES"
+
+
+def _shortage_warehouse():
+    warehouse = Warehouse.query.filter_by(code=SHORTAGE_WAREHOUSE_CODE).first()
+    if warehouse is None:
+        warehouse = Warehouse(
+            code=SHORTAGE_WAREHOUSE_CODE,
+            name="Недовозы",
+            is_active=True,
+            fulfillment_1c_name="Недовозы",
+        )
+        db.session.add(warehouse)
+        db.session.flush()
+    return warehouse
+
+
+def _adjust_shortage_stock(nomenclature_id, quantity):
+    """Меняет логический остаток недовозов. В отличие от обычного
+    остатка он намеренно может быть отрицательным: доприёмка или излишек
+    закрывает ранее не учтённый недовоз."""
+    if not nomenclature_id or not quantity:
+        return
+    warehouse = _shortage_warehouse()
+    row = UnplacedStock.query.filter_by(
+        warehouse_id=warehouse.id, nomenclature_id=nomenclature_id
+    ).first()
+    if row is None:
+        row = UnplacedStock(warehouse_id=warehouse.id, nomenclature_id=nomenclature_id, qty=0)
+        db.session.add(row)
+    row.qty += quantity
+
+
+def _adjust_shortage_for_box(line, quantity_sign=1):
+    for item in line.box.items:
+        _adjust_shortage_stock(item.nomenclature_id, item.qty * quantity_sign)
+
+
 def _apply_receipt_stock_difference(doc, nomenclature_id, expected_qty, received_qty):
     """Приводит физический остаток к факту приемки (см. чат: расхождение
     при приемке на СЦ должно менять физический остаток, а не только
@@ -1705,6 +1750,10 @@ def _apply_receipt_stock_difference(doc, nomenclature_id, expected_qty, received
     excess = max(received_qty - expected_qty, 0)
     if excess:
         UnplacedStock.consume(doc.from_warehouse_id, nomenclature_id, excess)
+        _adjust_shortage_stock(nomenclature_id, -excess)
+    shortage = max(expected_qty - received_qty, 0)
+    if shortage:
+        _adjust_shortage_stock(nomenclature_id, shortage)
 
 
 def _revert_document_receipt(doc):
@@ -1726,6 +1775,10 @@ def _revert_document_receipt(doc):
 
     changed_boxes = doc.receipt_changed_boxes is not False
     for discrepancy in doc.discrepancies:
+        if discrepancy.shortage_qty():
+            _adjust_shortage_stock(discrepancy.nomenclature_id, -discrepancy.shortage_qty())
+        if discrepancy.excess_qty():
+            _adjust_shortage_stock(discrepancy.nomenclature_id, discrepancy.excess_qty())
         if changed_boxes and discrepancy.shortage_qty():
             first_line = doc.lines.first()
             if first_line:
@@ -1987,6 +2040,8 @@ def _receive_from_act(doc, payload):
         # состав коробов не меняет — он только фиксируется расхождением.
         if got_qty > exp_qty:
             _apply_receipt_stock_difference(doc, nid, exp_qty, got_qty)
+        elif got_qty < exp_qty:
+            _adjust_shortage_stock(nid, exp_qty - got_qty)
         plan_line = ShipmentPlanLine.query.filter_by(
             warehouse_id=doc.to_warehouse_id, nomenclature_id=nid
         ).first()

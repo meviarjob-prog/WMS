@@ -18,7 +18,8 @@ from sqlalchemy import func
 from ..extensions import db
 from ..models import (
     AppSetting, InventoryDocument, MovementDocument, OneCQuantityCheck,
-    ReceivingDocument, SupplierReturn, MarketplaceReturnMovement,
+    ReceivingDocument, SupplierReturn, MarketplaceReturnMovement, Nomenclature,
+    UnplacedStock, Warehouse,
 )
 
 bp = Blueprint("integration_1c", __name__)
@@ -33,6 +34,40 @@ TOKEN_KEY = "api_1c_token"
 # маркетплейса).
 FULFILLMENT_WAREHOUSE_NAME = "Товары в пути на Фулфилмент"
 DIRECT_TRANSFER_WAREHOUSE_NAMES = {"Основной склад", "Склад №2 (Шоссейная 167)"}
+
+
+def _apply_shortage_adjustment_from_1c(check):
+    """1С может прислать фактически допринятое количество в сверке.
+    Положительная разница закрывает склад «Недовозы»; остаток допускается
+    отрицательный, чтобы последующая доприёмка не терялась."""
+    if check.get("document_type", "movement") != "movement":
+        return
+    status = str(check.get("status") or check.get("supply_status") or "").strip().lower()
+    if not any(word in status for word in ("доприн", "доп. принят", "излишек", "surplus")):
+        return
+    barcode = str(check.get("barcode") or "").strip()
+    if not barcode:
+        return
+    delta = float(check.get("adjustment_qty") or 0)
+    if not delta:
+        delta = float(check.get("one_c_qty") or 0) - float(check.get("wms_qty") or 0)
+    if delta <= 0:
+        return
+    item = Nomenclature.find_by_barcode(barcode)
+    if item is None:
+        return
+    warehouse = Warehouse.query.filter_by(code="SHORTAGES").first()
+    if warehouse is None:
+        warehouse = Warehouse(code="SHORTAGES", name="Недовозы", fulfillment_1c_name="Недовозы")
+        db.session.add(warehouse)
+        db.session.flush()
+    stock = UnplacedStock.query.filter_by(
+        warehouse_id=warehouse.id, nomenclature_id=item.id
+    ).first()
+    if stock is None:
+        stock = UnplacedStock(warehouse_id=warehouse.id, nomenclature_id=item.id, qty=0)
+        db.session.add(stock)
+    stock.qty -= delta
 
 
 def _warehouse_name_for_1c(warehouse):
@@ -835,6 +870,7 @@ def export_confirm():
             ).delete(synchronize_session=False)
         wms_qty = float(check.get("wms_qty") or 0)
         one_c_qty = float(check.get("one_c_qty") or 0)
+        _apply_shortage_adjustment_from_1c(check)
         if abs(wms_qty - one_c_qty) < 0.000001:
             continue
         db.session.add(

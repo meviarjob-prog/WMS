@@ -30,6 +30,7 @@ RETURN_WAREHOUSES = {
     "RETURN_PVZ": "Возврат из ПВЗ",
     "RETURN_CHARITY": "Благотворительность",
     "RETURN_DISPOSAL": "Утилизация",
+    "SHORTAGES": "Недовозы",
 }
 
 DECISIONS = {
@@ -50,6 +51,36 @@ def ensure_return_warehouses():
             created = True
     if created:
         db.session.commit()
+
+
+def _warehouse_for_return(code, name, aliases=()):
+    """Находит склад назначения возврата по коду/названию и создаёт его,
+    если в этой базе ещё нет сопоставления с 1С."""
+    warehouse = Warehouse.query.filter_by(code=code).first()
+    if warehouse is None:
+        warehouse = Warehouse.query.filter(Warehouse.name.in_((name, *aliases))).first()
+    if warehouse is None:
+        warehouse = Warehouse(code=code, name=name, is_active=True, fulfillment_1c_name=name)
+        db.session.add(warehouse)
+        db.session.flush()
+    return warehouse
+
+
+def _decision_source(record):
+    if record.marketplace == "wb":
+        return _warehouse_for_return(
+            "RETURN_SOURCE_WB", 'Склад WB ООО "ГОРСАН"',
+            ('Склад WB ООО "ГОРСАНИ"', 'Товар в пути WB ООО Тор-Фарм'),
+        )
+    return _warehouse_for_return("RETURN_SOURCE_OZON", "Склад Озон", ("Склад Товары в пути Озон",))
+
+
+def _decision_destination(decision):
+    if decision == "sale":
+        return _warehouse_for_return("RETURN_MAIN", "Основной склад")
+    if decision == "charity":
+        return _warehouse_for_return("RETURN_CHARITY", "Благотворительность")
+    return _warehouse_for_return("RETURN_DEFECT", "Брак")
 
 
 def _dt(value):
@@ -458,26 +489,21 @@ def decide(return_id):
             quantity=record.quantity,
             performed_by=current_user,
         ))
-    if decision == "sale":
-        if record.nomenclature is None:
-            flash(
-                "Товар не сопоставлен с номенклатурой WMS. Сначала добавьте его штрихкод в номенклатуру.",
-                "danger",
-            )
-            return redirect(url_for("marketplace_returns.scan"))
+    if record.nomenclature is None and record.product_barcode:
+        record.nomenclature = _find_nomenclature(record.product_barcode, record.offer_id or "")
+    destination = _decision_destination(decision)
+    if decision == "sale" and request.form.get("sale_warehouse_id"):
+        # Старые ссылки/API-клиенты могут передавать склад явно; новая
+        # форма всегда использует «Основной склад».
         try:
-            destination_id = int(request.form.get("sale_warehouse_id") or 0)
-        except ValueError:
-            destination_id = 0
-        destination = Warehouse.query.filter_by(id=destination_id, is_active=True).first()
-        if destination is None or destination.code in RETURN_WAREHOUSES:
-            flash("Выберите склад, на который вернуть товар в продажу", "danger")
-            return redirect(url_for("marketplace_returns.scan"))
-    else:
-        code = "RETURN_CHARITY" if decision == "charity" else "RETURN_DISPOSAL"
-        destination = Warehouse.query.filter_by(code=code).first_or_404()
-
-    source = record.current_warehouse
+            selected = Warehouse.query.filter_by(
+                id=int(request.form["sale_warehouse_id"]), is_active=True
+            ).first()
+        except (TypeError, ValueError):
+            selected = None
+        if selected is not None and selected.code not in RETURN_WAREHOUSES:
+            destination = selected
+    source = _decision_source(record)
     record.decision = decision
     record.decision_comment = request.form.get("comment", "").strip() or None
     record.decided_at = datetime.utcnow()
@@ -496,7 +522,7 @@ def decide(return_id):
     # Только решение «вернуть в продажу» делает товар обычным складским
     # остатком. Служебные склады возвратов/благотворительности/утилизации
     # намеренно не связаны с UnplacedStock.
-    if decision == "sale":
+    if decision == "sale" and record.nomenclature_id:
         UnplacedStock.add(destination.id, record.nomenclature_id, record.quantity)
     db.session.commit()
     flash(f"Решение сохранено: {DECISIONS[decision]}. Перемещение поставлено в очередь 1С", "success")
