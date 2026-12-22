@@ -22,6 +22,7 @@ from ..models import (
     MovementDocument,
     MovementLine,
     MovementReceiptDiscrepancy,
+    MarketplaceReturnMovement,
     Nomenclature,
     OzonArticleMapping,
     ShipmentPlanLine,
@@ -1204,12 +1205,16 @@ def change_sender(doc_id):
 def detail(doc_id):
     doc = MovementDocument.query.get_or_404(doc_id)
     lines = doc.lines.order_by(MovementLine.id.asc()).all()
+    return_movements = doc.marketplace_return_movements.order_by(MarketplaceReturnMovement.id.asc()).all()
     warehouses = (
         Warehouse.query.filter_by(is_active=True).order_by(Warehouse.code).all()
         if current_user.is_admin and doc.status in ("draft", "collected")
         else []
     )
-    return render_template("movement/detail.html", doc=doc, lines=lines, warehouses=warehouses)
+    return render_template(
+        "movement/detail.html", doc=doc, lines=lines,
+        return_movements=return_movements, warehouses=warehouses,
+    )
 
 
 def _revert_shipment_fulfillment(box, warehouse_id, shipped_at=None):
@@ -1635,7 +1640,8 @@ def complete(doc_id):
         flash("Документ уже завершен", "danger")
         return redirect(url_for("movement.detail", doc_id=doc.id))
 
-    if doc.lines.count() == 0:
+    has_return_movements = doc.marketplace_return_movements.count() > 0
+    if doc.lines.count() == 0 and not has_return_movements:
         flash("В списке нет коробов", "danger")
         return redirect(url_for("movement.detail", doc_id=doc.id))
 

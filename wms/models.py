@@ -549,7 +549,10 @@ class MarketplaceReturnMovement(db.Model):
 
     В отличие от обычного MovementDocument строка содержит одну товарную
     единицу, а не короб. Это позволяет не создавать фиктивные короба и не
-    зачислять возвраты в неразмещенный остаток.
+    зачислять возвраты в неразмещенный остаток. После решения кладовщика
+    строки объединяются в обычный документ перемещения по маршруту; ссылка
+    ``document_id`` нужна, чтобы сначала собрать документ, завершить его и
+    только затем отправить в очередь 1С.
     """
 
     __tablename__ = "marketplace_return_movements"
@@ -559,6 +562,7 @@ class MarketplaceReturnMovement(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     return_id = db.Column(db.Integer, db.ForeignKey("marketplace_returns.id"), nullable=False, index=True)
+    document_id = db.Column(db.Integer, db.ForeignKey("movement_documents.id"), nullable=True, index=True)
     operation = db.Column(db.String(40), nullable=False)  # pickup / sale / charity / disposal / review
     from_warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id"), nullable=True)
     to_warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id"), nullable=False)
@@ -576,6 +580,10 @@ class MarketplaceReturnMovement(db.Model):
     to_warehouse = db.relationship("Warehouse", foreign_keys=[to_warehouse_id])
     nomenclature = db.relationship("Nomenclature")
     performed_by = db.relationship("User")
+    document = db.relationship(
+        "MovementDocument",
+        backref=db.backref("marketplace_return_movements", lazy="dynamic"),
+    )
 
 
 class MarketplaceReturnSync(db.Model):
@@ -1229,13 +1237,14 @@ class MovementDocument(db.Model):
         """Суммарное количество товара (штук) во всех коробах документа — не
         путать с lines.count() (это количество коробов)."""
         box_ids = [line.box_id for line in self.lines if not line.not_delivered]
-        if not box_ids:
-            return 0
-        return (
+        box_qty = (
             db.session.query(db.func.sum(BoxItem.qty))
             .filter(BoxItem.box_id.in_(box_ids))
             .scalar()
-        ) or 0
+        ) if box_ids else 0
+        return (box_qty or 0) + sum(
+            (item.quantity or 0) for item in self.marketplace_return_movements
+        )
 
     def total_received_qty(self):
         """Фактически принято на складе назначения — после приемки это

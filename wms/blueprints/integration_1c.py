@@ -13,7 +13,7 @@ from datetime import datetime, time, timedelta
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 
 from ..extensions import db
 from ..models import (
@@ -132,11 +132,16 @@ def _check_token():
 
 
 def _pending_movements_query():
-    return MovementDocument.query.filter_by(status="completed", synced_to_1c_at=None).filter(
+    regular_marketplace = and_(
         MovementDocument.marketplace_request_created_at.isnot(None),
         MovementDocument.marketplace_request_number.isnot(None),
         MovementDocument.marketplace_request_number != "",
+    )
+    return MovementDocument.query.filter(
+        MovementDocument.status == "completed",
+        MovementDocument.synced_to_1c_at.is_(None),
         MovementDocument.accounting_entered_at.is_(None),
+        or_(regular_marketplace, MovementDocument.marketplace_return_movements.any()),
     )
 
 
@@ -182,7 +187,7 @@ def settings():
     pending_movement_corrections = len(_movement_corrections_candidates())
     pending_marketplace_return_movements = MarketplaceReturnMovement.query.filter_by(
         synced_to_1c_at=None
-    ).count()
+    ).filter(MarketplaceReturnMovement.document_id.is_(None)).count()
 
     return render_template(
         "integration_1c/settings.html",
@@ -207,8 +212,20 @@ def _movement_payload(doc):
                     "qty": item.qty,
                 }
             )
+    for return_movement in doc.marketplace_return_movements.order_by(MarketplaceReturnMovement.id.asc()).all():
+        ret = return_movement.marketplace_return
+        nomenclature = return_movement.nomenclature or ret.nomenclature
+        lines.append(
+            {
+                "barcode": nomenclature.barcode if nomenclature else (ret.product_barcode or ""),
+                "name": nomenclature.name if nomenclature else (ret.product_name or "Возврат маркетплейса"),
+                "qty": return_movement.quantity,
+            }
+        )
     to_warehouse_name = doc.to_warehouse.name if doc.to_warehouse else ""
     comment = f"WMS: {doc.number} (склад получатель: {to_warehouse_name})"
+    if doc.marketplace_return_movements.count():
+        comment += " (возвраты из ПВЗ)"
     if doc.marketplace_request_number:
         # Номер заявки на приемку у маркетплейса (вносится вручную в списке
         # перемещений, см. movement.update_marketplace_request_number) —
@@ -797,8 +814,12 @@ def export():
 
     movements = _pending_movements_query().order_by(MovementDocument.id).all()
     inventories = _pending_inventories_query().order_by(InventoryDocument.id).all()
-    return_movements = MarketplaceReturnMovement.query.filter_by(
-        synced_to_1c_at=None
+    # Возвраты, уже собранные в обычный документ перемещения, идут в его
+    # составе. Отдельно отдаем только старые/несвязанные строки, чтобы 1С не
+    # получила один и тот же возврат дважды.
+    return_movements = MarketplaceReturnMovement.query.filter(
+        MarketplaceReturnMovement.document_id.is_(None),
+        MarketplaceReturnMovement.synced_to_1c_at.is_(None),
     ).order_by(MarketplaceReturnMovement.id).all()
 
     return jsonify(
@@ -898,6 +919,9 @@ def export_confirm():
         if doc.accounting_entered_at is None:
             doc.accounting_entered_at = now
         doc.sync_warning = movement_warnings.get(str(doc.id))
+        for return_movement in doc.marketplace_return_movements:
+            if return_movement.synced_to_1c_at is None:
+                return_movement.synced_to_1c_at = now
 
     confirmed_inventories = (
         InventoryDocument.query.filter(

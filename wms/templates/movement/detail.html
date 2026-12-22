@@ -193,7 +193,7 @@
 </div>
 {% endif %}
 
-{% if can_edit %}
+{% if can_edit and not return_movements %}
 <div class="card p-3 mb-4">
   <h5>Сканировать короб</h5>
   <p class="text-muted small mb-2">Короб должен быть на складе «{{ doc.from_warehouse.name }}» — весь товар внутри него поедет вместе с ним на склад «{{ doc.to_warehouse.name }}».</p>
@@ -208,9 +208,35 @@
 </div>
 {% endif %}
 
+{% if return_movements %}
+<div class="card p-3 mb-4">
+  <div class="d-flex justify-content-between align-items-center gap-2">
+    <h5 class="mb-0">Возвраты из ПВЗ</h5>
+    <span class="text-muted small">Позиций: {{ return_movements|length }}</span>
+  </div>
+  <p class="text-muted small mb-2">Все возвраты собраны по маршруту. После проверки нажмите «Собрано» — документ появится в очереди синхронизации с 1С.</p>
+  <table class="table table-sm align-middle mb-0">
+    <thead><tr><th>Площадка</th><th>Стикер</th><th>Товар</th><th>Количество</th><th>Операция</th></tr></thead>
+    <tbody>
+    {% for item in return_movements %}
+      {% set ret = item.marketplace_return %}
+      {% set nomenclature = item.nomenclature or ret.nomenclature %}
+      <tr>
+        <td>{{ ret.marketplace_label() }}</td>
+        <td>{{ ret.sticker_code or ret.external_id }}</td>
+        <td>{{ nomenclature.name if nomenclature else (ret.product_name or 'Неопознанный товар') }}</td>
+        <td>{{ item.quantity|qty }}</td>
+        <td>{{ {'sale': 'В продажу', 'charity': 'Благотворительность', 'disposal': 'Утилизация'}.get(item.operation, item.operation) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
 <div class="card p-3">
   <div class="d-flex justify-content-between align-items-center gap-2">
-    <h5>Короба в списке</h5>
+    <h5>{{ 'Короба в списке' if lines else 'Состав перемещения' }}</h5>
     {% if can_manage_document and doc.status in ('draft', 'collected') and lines|length > 1 %}
     <form id="splitMovementForm" method="post" action="{{ url_for('movement.split_document', doc_id=doc.id) }}"
           onsubmit="return confirm('Перенести выбранные короба в отдельное перемещение?');">

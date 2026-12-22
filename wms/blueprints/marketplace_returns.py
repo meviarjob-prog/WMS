@@ -15,12 +15,15 @@ from ..models import (
     MarketplaceReturn,
     MarketplaceReturnMovement,
     MarketplaceReturnSync,
+    MovementDocument,
     Nomenclature,
     UnplacedStock,
     Warehouse,
 )
 from ..utils.ozon_api import OzonApiError, fetch_returns_at_pickup_points
 from ..utils.wb_api import WbApiError, fetch_wb_returns_at_pickup_points
+from ..utils.numbering import next_number
+from ..utils.timezone import to_moscow
 from .integration_ozon import get_ozon_credentials
 from .integration_wb import get_wb_token
 
@@ -32,12 +35,51 @@ RETURN_WAREHOUSES = {
     "RETURN_DISPOSAL": "Утилизация",
     "SHORTAGES": "Недовозы",
 }
+RETURN_SOURCE_CODES = {"RETURN_SOURCE_OZON", "RETURN_SOURCE_WB"}
+RETURN_SOURCE_WAREHOUSES = {
+    "RETURN_SOURCE_OZON": "Склад Товары в пути Озон",
+    "RETURN_SOURCE_WB": "Товар в пути WB ООО Тор-Фарм",
+}
 
 DECISIONS = {
     "sale": "Вернуть в продажу",
     "charity": "Благотворительность",
     "disposal": "Утилизация",
 }
+
+
+def _return_document_for_route(source, destination, user):
+    """Возвращает сегодняшний черновик обычного перемещения для возвратов.
+
+    Все решения с одинаковыми складами-отправителем и получателем сначала
+    собираются в этот документ. В очередь 1С он попадет только после нажатия
+    «Собрано»/«Завершить сборку» в основном разделе перемещений.
+    """
+    local_now = to_moscow(datetime.utcnow())
+    local_start = datetime.combine(local_now.date(), datetime.min.time())
+    day_start = local_start - timedelta(hours=3)
+    day_end = day_start + timedelta(days=1)
+    document = (
+        MovementDocument.query.filter(
+            MovementDocument.from_warehouse_id == source.id,
+            MovementDocument.to_warehouse_id == destination.id,
+            MovementDocument.status == "draft",
+            MovementDocument.created_at >= day_start,
+            MovementDocument.created_at < day_end,
+        )
+        .order_by(MovementDocument.created_at.desc(), MovementDocument.id.desc())
+        .first()
+    )
+    if document is None:
+        document = MovementDocument(
+            number=next_number("movement"),
+            from_warehouse_id=source.id,
+            to_warehouse_id=destination.id,
+            created_by_id=user.id if user and user.is_authenticated else None,
+        )
+        db.session.add(document)
+        db.session.flush()
+    return document
 
 
 def ensure_return_warehouses():
@@ -48,6 +90,24 @@ def ensure_return_warehouses():
         warehouse = Warehouse.query.filter_by(code=code).first()
         if warehouse is None:
             db.session.add(Warehouse(code=code, name=name, is_active=True))
+            created = True
+    if created:
+        db.session.commit()
+
+
+def ensure_return_source_warehouses():
+    """Создаёт склады-источники для перемещений после разбора возврата.
+
+    Они отделены от служебных складов процесса возврата, чтобы не менять
+    существующий список складов «Возврат из ПВЗ/Благотворительность/Брак».
+    """
+    created = False
+    for code, name in RETURN_SOURCE_WAREHOUSES.items():
+        warehouse = Warehouse.query.filter_by(code=code).first()
+        if warehouse is None:
+            db.session.add(
+                Warehouse(code=code, name=name, is_active=True, fulfillment_1c_name=name)
+            )
             created = True
     if created:
         db.session.commit()
@@ -67,12 +127,15 @@ def _warehouse_for_return(code, name, aliases=()):
 
 
 def _decision_source(record):
+    ensure_return_source_warehouses()
     if record.marketplace == "wb":
         return _warehouse_for_return(
-            "RETURN_SOURCE_WB", 'Склад WB ООО "ГОРСАН"',
-            ('Склад WB ООО "ГОРСАНИ"', 'Товар в пути WB ООО Тор-Фарм'),
+            "RETURN_SOURCE_WB", "Товар в пути WB ООО Тор-Фарм",
+            ('Склад WB ООО "ГОРСАН"', 'Склад WB ООО "ГОРСАНИ"'),
         )
-    return _warehouse_for_return("RETURN_SOURCE_OZON", "Склад Озон", ("Склад Товары в пути Озон",))
+    return _warehouse_for_return(
+        "RETURN_SOURCE_OZON", "Склад Товары в пути Озон", ("Склад Озон",)
+    )
 
 
 def _decision_destination(decision):
@@ -452,7 +515,8 @@ def scan():
             else:
                 flash("Возврат с таким стикером не найден в актуальном списке", "danger")
     sale_warehouses = Warehouse.query.filter(
-        Warehouse.is_active.is_(True), ~Warehouse.code.in_(tuple(RETURN_WAREHOUSES))
+        Warehouse.is_active.is_(True),
+        ~Warehouse.code.in_(tuple(RETURN_WAREHOUSES) + tuple(RETURN_SOURCE_CODES)),
     ).order_by(Warehouse.name).all()
     return render_template(
         "marketplace_returns/scan.html", record=record, code=code,
@@ -504,6 +568,7 @@ def decide(return_id):
         if selected is not None and selected.code not in RETURN_WAREHOUSES:
             destination = selected
     source = _decision_source(record)
+    document = _return_document_for_route(source, destination, current_user)
     record.decision = decision
     record.decision_comment = request.form.get("comment", "").strip() or None
     record.decided_at = datetime.utcnow()
@@ -515,6 +580,7 @@ def decide(return_id):
         operation=decision,
         from_warehouse=source,
         to_warehouse=destination,
+        document=document,
         nomenclature=record.nomenclature,
         quantity=record.quantity,
         performed_by=current_user,
@@ -525,5 +591,9 @@ def decide(return_id):
     if decision == "sale" and record.nomenclature_id:
         UnplacedStock.add(destination.id, record.nomenclature_id, record.quantity)
     db.session.commit()
-    flash(f"Решение сохранено: {DECISIONS[decision]}. Перемещение поставлено в очередь 1С", "success")
+    flash(
+        f"Решение сохранено: {DECISIONS[decision]}. Возврат добавлен в перемещение "
+        f"{document.number}; завершите его в разделе «Перемещения» для отправки в 1С",
+        "success",
+    )
     return redirect(url_for("marketplace_returns.scan"))
