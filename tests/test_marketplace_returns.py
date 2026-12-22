@@ -258,3 +258,35 @@ def test_sale_decision_credits_only_selected_regular_warehouse(client_logged_in,
     assert UnplacedStock.available(sale_warehouse.id, item.id) == 1
     return_warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").one()
     assert UnplacedStock.query.filter_by(warehouse_id=return_warehouse.id).count() == 0
+
+
+def test_unidentified_return_uses_manually_selected_source(client_logged_in, db):
+    item = _item()
+    record = MarketplaceReturn(
+        marketplace="ozon", external_id="unidentified-1", sticker_code="",
+        product_name="Товар без стикера", product_barcode=item.barcode,
+        quantity=1, status_name="Готов к выдаче в ПВЗ", nomenclature=item,
+    )
+    db.session.add(record)
+    db.session.commit()
+
+    client_logged_in.get("/marketplace-returns/scan?mode=unidentified")
+    source = Warehouse.query.filter_by(code="RETURN_SOURCE_WB").first()
+    assert source is not None
+    found = client_logged_in.post(
+        "/marketplace-returns/scan",
+        data={"mode": "unidentified", "barcode": item.barcode, "source_warehouse_id": source.id},
+    )
+    assert found.status_code == 200
+    assert "Товар без стикера" in found.get_data(as_text=True)
+
+    decided = client_logged_in.post(
+        f"/marketplace-returns/{record.id}/decision",
+        data={
+            "decision": "sale", "source_mode": "unidentified",
+            "source_warehouse_id": source.id,
+        },
+    )
+    assert decided.status_code == 302
+    movement = MarketplaceReturnMovement.query.filter_by(return_id=record.id, operation="sale").one()
+    assert movement.from_warehouse_id == source.id

@@ -491,8 +491,8 @@ def pickup(return_id):
     return redirect(url_for("marketplace_returns.index"))
 
 
-def _find_by_scan(code):
-    return MarketplaceReturn.query.filter(
+def _find_by_scan(code, unidentified=False):
+    query = MarketplaceReturn.query.filter(
         MarketplaceReturn.is_active.is_(True),
         MarketplaceReturn.decision.is_(None),
         or_(
@@ -504,19 +504,37 @@ def _find_by_scan(code):
             MarketplaceReturn.offer_id == code,
             MarketplaceReturn.marketplace_product_id == code,
         ),
-    ).order_by(MarketplaceReturn.id.desc()).first()
+    )
+    if unidentified:
+        query = query.filter(
+            or_(MarketplaceReturn.sticker_code.is_(None), MarketplaceReturn.sticker_code == "")
+        )
+    else:
+        # Основной сканер работает только со стикером возврата. Товар без
+        # стикера обрабатывается отдельным блоком ниже, где источник
+        # перемещения выбирается вручную.
+        query = query.filter(
+            MarketplaceReturn.sticker_code.isnot(None), MarketplaceReturn.sticker_code != ""
+        )
+    return query.order_by(MarketplaceReturn.id.desc()).first()
 
 
 @bp.route("/scan", methods=["GET", "POST"])
 def scan():
     record = None
     processed_record = None
+    selected_source_id = request.args.get("source_warehouse_id", type=int)
+    mode = request.args.get("mode", "sticker")
+    if mode not in ("sticker", "unidentified"):
+        mode = "sticker"
     code = request.args.get("barcode", "").strip()
     if request.method == "POST":
         code = request.form.get("barcode", "").strip()
-        record = _find_by_scan(code)
+        mode = request.form.get("mode", mode)
+        selected_source_id = request.form.get("source_warehouse_id", type=int)
+        record = _find_by_scan(code, unidentified=mode == "unidentified")
         if record is None:
-            processed_record = MarketplaceReturn.query.filter(
+            processed_query = MarketplaceReturn.query.filter(
                 MarketplaceReturn.decision.isnot(None),
                 or_(
                     MarketplaceReturn.sticker_code == code,
@@ -527,11 +545,22 @@ def scan():
                     MarketplaceReturn.offer_id == code,
                     MarketplaceReturn.marketplace_product_id == code,
                 ),
-            ).order_by(MarketplaceReturn.id.desc()).first()
+            )
+            if mode == "unidentified":
+                processed_query = processed_query.filter(
+                    or_(MarketplaceReturn.sticker_code.is_(None), MarketplaceReturn.sticker_code == "")
+                )
+            else:
+                processed_query = processed_query.filter(
+                    MarketplaceReturn.sticker_code.isnot(None), MarketplaceReturn.sticker_code != ""
+                )
+            processed_record = processed_query.order_by(MarketplaceReturn.id.desc()).first()
             if processed_record:
                 flash("Этот возврат уже обработан и повторно недоступен", "warning")
             else:
                 flash("Возврат с таким стикером не найден в актуальном списке", "danger")
+    ensure_return_source_warehouses()
+    source_warehouses = Warehouse.query.filter(Warehouse.code.in_(tuple(RETURN_SOURCE_CODES))).all()
     sale_warehouses = Warehouse.query.filter(
         Warehouse.is_active.is_(True),
         ~Warehouse.code.in_(tuple(RETURN_WAREHOUSES) + tuple(RETURN_SOURCE_CODES)),
@@ -539,7 +568,8 @@ def scan():
     return render_template(
         "marketplace_returns/scan.html", record=record, code=code,
         decisions=DECISIONS, sale_warehouses=sale_warehouses,
-        processed_record=processed_record,
+        processed_record=processed_record, mode=mode, source_warehouses=source_warehouses,
+        selected_source_id=selected_source_id,
     )
 
 
@@ -585,7 +615,20 @@ def decide(return_id):
             selected = None
         if selected is not None and selected.code not in RETURN_WAREHOUSES:
             destination = selected
-    source = _decision_source(record)
+    source_mode = request.form.get("source_mode", "sticker")
+    if source_mode == "unidentified":
+        try:
+            selected_source = Warehouse.query.filter_by(
+                id=int(request.form.get("source_warehouse_id", "")), is_active=True
+            ).first()
+        except (TypeError, ValueError):
+            selected_source = None
+        if selected_source is None or selected_source.code not in RETURN_SOURCE_CODES:
+            flash("Для товара без стикера выберите склад-источник", "danger")
+            return redirect(url_for("marketplace_returns.scan", mode="unidentified"))
+        source = selected_source
+    else:
+        source = _decision_source(record)
     document = _return_document_for_route(source, destination, current_user)
     record.decision = decision
     record.decision_comment = request.form.get("comment", "").strip() or None

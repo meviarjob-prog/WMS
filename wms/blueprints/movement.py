@@ -3,6 +3,7 @@ import hmac
 import json
 import threading
 import time
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 from flask import Blueprint, Response, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
@@ -1214,6 +1215,84 @@ def detail(doc_id):
     return render_template(
         "movement/detail.html", doc=doc, lines=lines,
         return_movements=return_movements, warehouses=warehouses,
+    )
+
+
+@bp.route("/shortages")
+def shortage_stock():
+    """Остаток специального склада «Недовозы».
+
+    Недовоз хранится агрегировано по товару (в ``UnplacedStock``), поэтому
+    короб не является обязательным полем. Для удобства поиска здесь
+    дополнительно показываем номера коробов из документов с расхождениями и
+    коробов, отмеченных как недовоз. Итог — текущий остаток склада, включая
+    отрицательные значения после доприёмки/излишка.
+    """
+    if not current_user.can_view_movements() and not current_user.can_receive_movements():
+        abort(403)
+
+    warehouse = Warehouse.query.filter_by(code=SHORTAGE_WAREHOUSE_CODE).first()
+    stocks = []
+    if warehouse is not None:
+        stocks = (
+            UnplacedStock.query
+            .filter_by(warehouse_id=warehouse.id)
+            .join(Nomenclature)
+            .order_by(Nomenclature.name, Nomenclature.barcode)
+            .all()
+        )
+
+    item_ids = {stock.nomenclature_id for stock in stocks}
+    shortage_by_item = defaultdict(float)
+    excess_by_item = defaultdict(float)
+    box_numbers_by_item = defaultdict(set)
+
+    if item_ids:
+        discrepancies = MovementReceiptDiscrepancy.query.filter(
+            MovementReceiptDiscrepancy.nomenclature_id.in_(item_ids)
+        ).all()
+        for discrepancy in discrepancies:
+            item_id = discrepancy.nomenclature_id
+            shortage_by_item[item_id] += discrepancy.shortage_qty()
+            excess_by_item[item_id] += discrepancy.excess_qty()
+            for line in discrepancy.document.lines:
+                for item in line.box.items:
+                    if item.nomenclature_id == item_id:
+                        box_numbers_by_item[item_id].add(line.box.box_number)
+
+        # Ручная отметка «Недовоз» у короба также попадает на этот склад,
+        # но строки расхождения для нее нет — добавляем ее прямо из состава
+        # коробов, чтобы она отображалась в тех же колонках.
+        for line in MovementLine.query.filter(MovementLine.not_delivered.is_(True)).all():
+            for item in line.box.items:
+                if item.nomenclature_id in item_ids:
+                    shortage_by_item[item.nomenclature_id] += item.qty
+                    box_numbers_by_item[item.nomenclature_id].add(line.box.box_number)
+
+    rows = []
+    for stock in stocks:
+        # Нулевые строки не являются остатком, но сохраняем их в таблице,
+        # если по товару есть история недовоза/излишка — это полезно для
+        # сверки и объясняет, почему итог уже закрыт.
+        shortage = shortage_by_item.get(stock.nomenclature_id, 0)
+        excess = excess_by_item.get(stock.nomenclature_id, 0)
+        if not stock.qty and not shortage and not excess:
+            continue
+        rows.append({
+            "box": ", ".join(sorted(box_numbers_by_item.get(stock.nomenclature_id, set()))) or "—",
+            "item": stock.nomenclature,
+            "shortage": shortage,
+            "excess": excess,
+            "total": stock.qty or 0,
+        })
+
+    return render_template(
+        "movement/shortages.html",
+        warehouse=warehouse,
+        rows=rows,
+        total_shortage=sum(row["shortage"] for row in rows),
+        total_excess=sum(row["excess"] for row in rows),
+        total_stock=sum(row["total"] for row in rows),
     )
 
 
