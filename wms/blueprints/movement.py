@@ -64,6 +64,36 @@ def _movement_box_limit(warehouse):
     return warehouse.effective_movement_box_limit()
 
 
+def _movement_day_bounds(at=None):
+    """Границы текущего календарного дня по московскому времени.
+
+    Даты в базе хранятся как UTC-naive ``datetime.utcnow()``. Для правила
+    «один документ на маршрут в течение дня» считаем день так, как его видит
+    сотрудник в интерфейсе (Москва), а в запрос передаем соответствующие
+    UTC-границы.
+    """
+    local_now = to_moscow(at or datetime.utcnow())
+    local_start = datetime.combine(local_now.date(), datetime.min.time())
+    utc_start = local_start - timedelta(hours=3)
+    return utc_start, utc_start + timedelta(days=1)
+
+
+def _today_draft_for_route(from_warehouse_id, to_warehouse_id):
+    """Возвращает сегодняшний черновик на маршруте, если он уже есть."""
+    day_start, day_end = _movement_day_bounds()
+    return (
+        MovementDocument.query.filter(
+            MovementDocument.from_warehouse_id == from_warehouse_id,
+            MovementDocument.to_warehouse_id == to_warehouse_id,
+            MovementDocument.status == "draft",
+            MovementDocument.created_at >= day_start,
+            MovementDocument.created_at < day_end,
+        )
+        .order_by(MovementDocument.created_at.desc(), MovementDocument.id.desc())
+        .first()
+    )
+
+
 def _fulfillment_owns(doc):
     """Фулфилмент (см. чат — склад «ЦЕХ Марат» и подобные) ведет любое
     перемещение со своего склада-отправителя, не только созданное лично
@@ -1115,13 +1145,7 @@ def new_document():
     # короба через "Куда везти короб" (см. route_box_add). Иначе двое
     # сотрудников, собирающих одно направление независимо друг от друга,
     # получали бы два отдельных документа вместо одного.
-    doc = (
-        MovementDocument.query.filter_by(
-            from_warehouse_id=from_warehouse_id, to_warehouse_id=to_warehouse_id, status="draft"
-        )
-        .order_by(MovementDocument.created_at.desc())
-        .first()
-    )
+    doc = _today_draft_for_route(from_warehouse_id, to_warehouse_id)
     if doc:
         flash(f"На этот маршрут уже есть черновик {doc.number} — продолжайте собирать в него", "info")
         return redirect(url_for("movement.detail", doc_id=doc.id))
@@ -1579,14 +1603,13 @@ def _auto_complete_if_full(doc):
 
 
 def _open_draft_for_route(from_warehouse_id, to_warehouse_id, created_by_id):
-    """Черновик на маршрут: существующий (кем бы ни был начат) или новый."""
-    candidates = (
-        MovementDocument.query.filter_by(
-            from_warehouse_id=from_warehouse_id, to_warehouse_id=to_warehouse_id, status="draft"
-        )
-        .order_by(MovementDocument.created_at.desc())
-        .all()
-    )
+    """Черновик на маршрут за текущий день или новый.
+
+    Так все короба, отсортированные в течение одной смены на одинаковые
+    склады-отправитель и назначения, попадают в один документ перемещения.
+    """
+    draft = _today_draft_for_route(from_warehouse_id, to_warehouse_id)
+    candidates = [draft] if draft is not None else []
     destination = Warehouse.query.get(to_warehouse_id)
     box_limit = _movement_box_limit(destination)
     doc = next(
