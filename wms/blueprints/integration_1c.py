@@ -39,10 +39,24 @@ DIRECT_TRANSFER_WAREHOUSE_NAMES = {"Основной склад", "Склад �
 def _apply_shortage_adjustment_from_1c(check):
     """1С может прислать фактически допринятое количество в сверке.
     Положительная разница закрывает склад «Недовозы»; остаток допускается
-    отрицательный, чтобы последующая доприёмка не терялась."""
+    отрицательный, чтобы последующая доприёмка не терялась.
+
+    В некоторых вариантах обработки 1С отдельного поля статуса нет —
+    бухгалтер указывает «Допринято» в комментарии документа перемещения.
+    Поэтому проверяем и статусные поля, и комментарий (включая русское имя
+    поля, которое может вернуть JSON-обертка обработки).
+    """
     if check.get("document_type", "movement") != "movement":
         return
-    status = str(check.get("status") or check.get("supply_status") or "").strip().lower()
+    status_parts = (
+        check.get("status"),
+        check.get("supply_status"),
+        check.get("comment"),
+        check.get("Комментарий"),
+        check.get("movement_comment"),
+        check.get("description"),
+    )
+    status = " ".join(str(value).strip().lower() for value in status_parts if value not in (None, ""))
     if not any(word in status for word in ("доприн", "доп. принят", "излишек", "surplus")):
         return
     barcode = str(check.get("barcode") or "").strip()

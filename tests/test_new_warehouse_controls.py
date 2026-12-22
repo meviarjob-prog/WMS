@@ -360,6 +360,28 @@ def test_1c_confirmation_records_and_clears_quantity_mismatch(db, client_logged_
     assert OneCQuantityCheck.query.count() == 0
 
 
+def test_1c_comment_doprinyato_reduces_shortage_stock(db, client_logged_in):
+    db.session.add(AppSetting(key="api_1c_token", value="test-token-comment"))
+    item = Nomenclature(sku="DOPRIN-SKU", barcode="9000000001", name="Допринятый товар", unit="шт")
+    shortage = Warehouse.query.filter_by(code="SHORTAGES").first()
+    db.session.add(item)
+    db.session.commit()
+    UnplacedStock.add(shortage.id, item.id, 5)
+    db.session.commit()
+
+    response = client_logged_in.post(
+        "/integrations/1c/api/export/confirm",
+        json={"quantity_checks": [{
+            "document_type": "movement", "document_id": 900,
+            "document_number": "PER-900", "barcode": item.barcode,
+            "wms_qty": 0, "one_c_qty": 2, "comment": "Допринято на складе",
+        }]},
+        headers={"X-1C-Token": "test-token-comment"},
+    )
+    assert response.status_code == 200
+    assert UnplacedStock.available(shortage.id, item.id) == 3
+
+
 def test_movement_shortage_reduces_physical_box_stock(db, client_logged_in):
     sender = Warehouse(code="R-S", name="Отправитель")
     target = Warehouse(code="R-T", name="Ozon", marketplace="ozon")
