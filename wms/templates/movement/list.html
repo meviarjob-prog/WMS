@@ -321,6 +321,9 @@
               <span class="badge badge-status-merged">Объединен</span>
               {% if d.merged_into %}<br><a class="small" href="{{ url_for('movement.detail', doc_id=d.merged_into_id) }}">→ {{ d.merged_into.number }}</a>{% endif %}
             {% else %}
+              {% if d.is_marketplace_return_document() %}
+              <span class="badge {% if d.status == 'completed' %}bg-success{% else %}bg-secondary{% endif %}">{{ 'Завершено' if d.status == 'completed' else 'Черновик' }}</span>
+              {% else %}
               <span class="status-chips" role="group" aria-label="Статус перемещения">
                 <span class="status-chip status-chip-wide status-chip-onassembly status-chip-reached"
                       title="На сборке: {{ (d.created_at|msk).strftime('%d.%m.%Y %H:%M') }}">Сб</span>
@@ -333,11 +336,14 @@
                 <span class="status-chip status-chip-wide status-chip-accepted{{ ' status-chip-reached' if d.received_at else '' }}"
                       title="Принято на МП: {{ (d.received_at|msk).strftime('%d.%m.%Y %H:%M') if d.received_at else 'еще не наступило' }}">Пр</span>
               </span>
+              {% endif %}
               {% if d.total_shortage_qty() %}<span class="badge bg-warning text-dark">Недовоз {{ d.total_shortage_qty() | qty }}</span>{% endif %}{% if d.total_excess_qty() %}<span class="badge bg-info text-dark">Излишек {{ d.total_excess_qty() | qty }}</span>{% endif %}
             {% endif %}
           </td>
           <td class="text-nowrap">
-            {% if d.status != 'completed' %}
+            {% if d.is_marketplace_return_document() %}
+              <span class="text-muted">—</span>
+            {% elif d.status != 'completed' %}
               <span class="text-muted">—</span>
             {% elif d.received_at %}
               <span class="badge bg-success" title="{{ (d.received_at|msk).strftime('%d.%m.%Y %H:%M') }}">Принято МП {{ (d.received_at|msk).strftime('%d.%m') }}</span>
@@ -367,6 +373,7 @@
             {% endif %}
           </td>
           <td class="text-center">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             <button type="button" class="btn btn-sm btn-link p-0 text-primary toggle-flag-btn" style="font-size:1.15rem; line-height:1; text-decoration:none;"
                   data-url="{{ url_for('movement.toggle_marketplace_request', doc_id=d.id) }}"
                   data-on-icon="✔" data-off-icon="☐"
@@ -375,21 +382,27 @@
                   title="{{ 'Заявка на МП создана ' + (d.marketplace_request_created_at|msk).strftime('%d.%m.%Y %H:%M') if d.marketplace_request_created_at else ('Отметить: заявка на маркетплейс создана' if d.marketplace_request_number else 'Сначала внесите номер заявки на МП') }}"
                   {% if not d.marketplace_request_number and not d.marketplace_request_created_at %}disabled{% endif %}
                   >{{ '✔' if d.marketplace_request_created_at else '☐' }}</button>
+            {% endif %}
           </td>
           <td style="min-width:100px">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             <div class="d-flex flex-nowrap gap-1">
               <input type="text" name="marketplace_request_number" form="mpReqForm{{ d.id }}" value="{{ d.marketplace_request_number or '' }}" class="form-control form-control-sm" style="width:100px" placeholder="№ заявки">
               <button type="submit" form="mpReqForm{{ d.id }}" class="btn btn-sm btn-outline-secondary">✓</button>
             </div>
+            {% endif %}
           </td>
           <td style="min-width:130px">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             <div class="d-flex flex-nowrap gap-1">
               <input type="date" name="delivery_slot_date" form="deliveryDateForm{{ d.id }}" value="{{ d.delivery_slot_date.isoformat() if d.delivery_slot_date else '' }}" class="form-control form-control-sm" style="width:130px">
               <button type="submit" form="deliveryDateForm{{ d.id }}" class="btn btn-sm btn-outline-secondary">✓</button>
             </div>
+            {% endif %}
           </td>
           {% if current_user.is_admin %}
           <td class="text-center">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             {% set can_toggle_shipped = d.status == 'completed' and d.marketplace_request_created_at and d.marketplace_request_number %}
             <button type="button" class="btn btn-sm btn-link p-0 text-primary toggle-flag-btn" style="font-size:1.15rem; line-height:1; text-decoration:none;"
                   data-url="{{ url_for('movement.toggle_shipped', doc_id=d.id) }}"
@@ -399,6 +412,7 @@
                   title="{% if d.shipped_at %}Передано транспорту {{ (d.shipped_at|msk).strftime('%d.%m.%Y %H:%M') }}{% elif can_toggle_shipped %}Отметить: транспорт забрал товар{% else %}Сначала завершите перемещение, внесите номер и отметьте заявку на МП{% endif %}"
                   {% if not can_toggle_shipped or d.received_at %}disabled{% endif %}
                   >{{ '✅' if d.shipped_at else '☐' }}</button>
+            {% endif %}
           </td>
           {% endif %}
           <td>
@@ -423,6 +437,8 @@
           <span class="fw-bold">{{ d.number }}</span>
           {% if d.status == 'merged' %}
             <span class="badge badge-status-merged">Объединен</span>
+          {% elif d.is_marketplace_return_document() %}
+            <span class="badge {% if d.status == 'completed' %}bg-success{% else %}bg-secondary{% endif %}">{{ 'Завершено' if d.status == 'completed' else 'Черновик' }}</span>
           {% elif d.received_at %}
             <span class="badge status-chip-accepted">Принято МП</span>
           {% elif d.shipped_at %}
@@ -438,7 +454,7 @@
         <div class="small text-muted">{{ d.from_warehouse.name }} → {% if d.to_warehouse.marketplace %}<span class="badge bg-secondary">{{ d.to_warehouse.marketplace_label() }}</span> {% endif %}{{ d.to_warehouse.name }}</div>
         {% set mobile_total_qty = d.total_sent_qty() %}
         <div class="small text-muted">{{ (d.created_at|msk).strftime('%d.%m.%Y') }} · {{ d.lines.count() }} короб. · {{ mobile_total_qty | int if mobile_total_qty == mobile_total_qty | int else mobile_total_qty | round(3) }} шт.{% if d.received_at %}{% set mobile_accepted_qty = d.total_received_qty() %} (принято {{ mobile_accepted_qty | int if mobile_accepted_qty == mobile_accepted_qty | int else mobile_accepted_qty | round(3) }}){% endif %}{% if d.created_by %} · Автор: {{ d.created_by.display_name() }}{% endif %}</div>
-        {% if d.status == 'completed' and not d.received_at %}
+        {% if d.status == 'completed' and not d.received_at and not d.is_marketplace_return_document() %}
           <div class="mt-1">
             {% if d.is_waiting_marketplace_request() %}
             <span class="badge bg-secondary fw-bold">{{ d.transit_status_label() }}</span>

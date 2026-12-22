@@ -1694,6 +1694,11 @@ def _complete_document(doc):
         # мог еще ехать/лежать непроверенным на складе назначения.
 
     doc.sent_qty_snapshot = doc.total_item_qty()
+    if doc.is_marketplace_return_document():
+        doc.marketplace_request_number = None
+        doc.marketplace_request_created_at = None
+        doc.shipped_at = None
+        doc.received_at = None
     doc.status = "completed"
     doc.completed_at = datetime.utcnow()
 
@@ -1772,7 +1777,9 @@ def complete(doc_id):
 def mark_shipped(doc_id):
     """Фиксирует момент, когда транспорт физически забрал товар."""
     doc = MovementDocument.query.get_or_404(doc_id)
-    if doc.status != "completed":
+    if doc.is_marketplace_return_document():
+        flash("Для возврата из ПВЗ этапы заявки и передачи транспорту не применяются", "warning")
+    elif doc.status != "completed":
         flash("Сначала завершите сборку перемещения", "danger")
     elif not doc.marketplace_request_created_at or not (
         doc.marketplace_request_number or ""
@@ -1799,6 +1806,8 @@ def toggle_shipped(doc_id):
         abort(403)
 
     doc = MovementDocument.query.get_or_404(doc_id)
+    if doc.is_marketplace_return_document():
+        return jsonify(ok=False, error="Для возврата из ПВЗ этап передачи транспорту не применяется"), 400
     if doc.status != "completed":
         return jsonify(ok=False, error="Сначала завершите сборку перемещения"), 400
     if not doc.marketplace_request_created_at or not (
@@ -3577,6 +3586,8 @@ def toggle_accounting(doc_id):
 def toggle_marketplace_request(doc_id):
     """Отметка доступна только после сохранения номера заявки на МП."""
     doc = MovementDocument.query.get_or_404(doc_id)
+    if doc.is_marketplace_return_document():
+        return jsonify(ok=False, error="Для возврата из ПВЗ заявка на маркетплейс не применяется"), 400
     if doc.marketplace_request_created_at is None and not (
         doc.marketplace_request_number or ""
     ).strip():
@@ -3610,6 +3621,9 @@ def mark_marketplace_request(doc_id):
     поэтому после него страница должна перерисоваться и показать саму
     кнопку приемки, а toggle-в-обратную-сторону тут не нужен."""
     doc = MovementDocument.query.get_or_404(doc_id)
+    if doc.is_marketplace_return_document():
+        flash("Для возврата из ПВЗ заявка на маркетплейс не применяется", "warning")
+        return redirect(url_for("movement.detail", doc_id=doc.id))
     if doc.marketplace_request_created_at is None:
         if not (doc.marketplace_request_number or "").strip():
             flash("Сначала внесите номер заявки на МП", "danger")
@@ -3624,6 +3638,9 @@ def mark_marketplace_request(doc_id):
 def update_marketplace_request_number(doc_id):
     """Номер заявки обязателен перед установкой галочки "Заявка на МП"."""
     doc = MovementDocument.query.get_or_404(doc_id)
+    if doc.is_marketplace_return_document():
+        flash("Для возврата из ПВЗ номер заявки на маркетплейс не применяется", "warning")
+        return redirect(url_for("movement.detail", doc_id=doc.id))
     doc.marketplace_request_number = request.form.get("marketplace_request_number", "").strip() or None
     if doc.marketplace_request_number is None:
         # Нельзя оставить достигнутый этап без номера, по которому документ

@@ -1248,6 +1248,14 @@ class MovementDocument(db.Model):
             (item.quantity or 0) for item in self.marketplace_return_movements
         )
 
+    def is_marketplace_return_document(self):
+        """Документ из решений по возвратам ПВЗ.
+
+        Для него не применяются этапы заявки на маркетплейс, передачи
+        транспортом и приемки площадкой.
+        """
+        return self.marketplace_return_movements.count() > 0
+
     def total_received_qty(self):
         """Фактически принято на складе назначения — после приемки это
         зафиксированный на тот момент факт (received_qty_snapshot), а не
