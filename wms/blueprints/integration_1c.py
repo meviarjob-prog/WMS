@@ -249,7 +249,7 @@ def _movement_payload(doc):
             )
     for return_movement in doc.marketplace_return_movements.order_by(MarketplaceReturnMovement.id.asc()).all():
         ret = return_movement.marketplace_return
-        nomenclature = return_movement.nomenclature or ret.nomenclature
+        nomenclature = _local_return_nomenclature(return_movement, ret)
         barcode = (
             (nomenclature.barcode if nomenclature else "")
             or ret.product_barcode
@@ -313,7 +313,7 @@ def _marketplace_return_movement_payload(movement):
     """Движение одной единицы возврата в форме обычного перемещения для
     существующей процедуры 1С ``СоздатьПеремещениеТоваров``."""
     ret = movement.marketplace_return
-    nomenclature = movement.nomenclature or ret.nomenclature
+    nomenclature = _local_return_nomenclature(movement, ret)
     if movement.from_warehouse:
         from_warehouse = _warehouse_name_for_1c(movement.from_warehouse)
     else:
@@ -335,6 +335,21 @@ def _marketplace_return_movement_payload(movement):
         ),
         "lines": [{"barcode": barcode, "name": name, "qty": movement.quantity}],
     }
+
+
+def _local_return_nomenclature(movement, ret):
+    """Выбирает локальную карточку WMS по названию и размеру возврата."""
+    name = (ret.product_name or "").strip()
+    size = (ret.size or "").strip()
+    if name and size:
+        item = Nomenclature.query.filter_by(name=name, size=size).first()
+        if item is not None:
+            return item
+    if name:
+        item = Nomenclature.query.filter_by(name=name).first()
+        if item is not None:
+            return item
+    return movement.nomenclature or ret.nomenclature
 
 
 def _aggregated_lines(lines):

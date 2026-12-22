@@ -201,7 +201,19 @@ def _stable_id(marketplace, row, parts):
     return hashlib.sha256(f"{marketplace}|{raw}".encode("utf-8")).hexdigest()[:40]
 
 
-def _find_nomenclature(barcode, offer_id=""):
+def _find_nomenclature(barcode, offer_id="", product_name="", size=""):
+    # Штрихкод маркетплейса может отличаться от внутреннего. Сначала ищем
+    # локальную карточку по названию и размеру.
+    product_name = _str(product_name)
+    size = _str(size)
+    if product_name and size:
+        item = Nomenclature.query.filter_by(name=product_name, size=size).first()
+        if item is not None:
+            return item
+    if product_name:
+        item = Nomenclature.query.filter_by(name=product_name).first()
+        if item is not None:
+            return item
     item = Nomenclature.find_by_barcode(barcode)
     if item is None and offer_id:
         item = Nomenclature.query.filter_by(sku=offer_id).first()
@@ -233,7 +245,9 @@ def _wb_normalized(row):
         "available_at": _dt(row.get("readyToReturnDt")),
         "expires_at": _dt(row.get("expiredDt")),
         "source_updated_at": _dt(row.get("completedDt") or row.get("readyToReturnDt")),
-        "nomenclature": _find_nomenclature(barcode),
+        "nomenclature": _find_nomenclature(
+            barcode, product_name=_str(row.get("subjectName")), size=_str(row.get("techSize"))
+        ),
     }
 
 
@@ -314,7 +328,11 @@ def _ozon_normalized(row):
         ),
         "expires_at": _dt(row.get("expiration_date") or row.get("giveout_expiration_date")),
         "source_updated_at": _dt(row.get("visual_status_change_moment") or row.get("updated_at")),
-        "nomenclature": _find_nomenclature(barcode, offer_id),
+        "nomenclature": _find_nomenclature(
+            barcode, offer_id,
+            product_name=_str(product.get("name") or row.get("product_name")),
+            size=_str(product.get("size") or row.get("size")),
+        ),
     }
 
 
@@ -625,7 +643,9 @@ def decide(return_id):
             performed_by=current_user,
         ))
     if record.nomenclature is None and record.product_barcode:
-        record.nomenclature = _find_nomenclature(record.product_barcode, record.offer_id or "")
+        record.nomenclature = _find_nomenclature(
+            record.product_barcode, record.offer_id or "", record.product_name, record.size
+        )
     destination = _decision_destination(decision)
     if decision == "sale" and request.form.get("sale_warehouse_id"):
         # Старые ссылки/API-клиенты могут передавать склад явно; новая

@@ -223,6 +223,28 @@ def test_return_export_falls_back_to_marketplace_product_barcode(db):
     assert payload["lines"][0]["barcode"] == "4600999000111"
 
 
+def test_return_export_prefers_local_item_by_name_and_size(db):
+    local = Nomenclature(sku="LOCAL-SIZE", barcode="LOCAL-460", name="Куртка MEVIAR", size="XL")
+    db.session.add(local)
+    db.session.commit()
+    record = MarketplaceReturn(
+        marketplace="wb", external_id="name-size-match", sticker_code="WB-STICKER",
+        product_name="Куртка MEVIAR", size="XL", product_barcode="WB-999", quantity=1,
+    )
+    db.session.add(record)
+    db.session.commit()
+    movement = MarketplaceReturnMovement(
+        marketplace_return=record, operation="sale",
+        to_warehouse=Warehouse(code="RET-SIZE", name="Основной"), quantity=1,
+    )
+    db.session.add(movement)
+    db.session.commit()
+
+    payload = _marketplace_return_movement_payload(movement)
+    assert payload["lines"][0]["barcode"] == "LOCAL-460"
+    assert payload["lines"][0]["name"] == "Куртка MEVIAR"
+
+
 def test_index_shows_return_warehouse_stock(client_logged_in, db):
     item = _item()
     record = _return(item)
