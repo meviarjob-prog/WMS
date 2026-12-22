@@ -18,6 +18,7 @@ from sqlalchemy import and_, func, or_
 from ..extensions import db
 from ..models import (
     AppSetting, InventoryDocument, MovementDocument, OneCQuantityCheck,
+    ShortageAdjustment,
     ReceivingDocument, SupplierReturn, MarketplaceReturnMovement, Nomenclature,
     UnplacedStock, Warehouse,
 )
@@ -75,13 +76,33 @@ def _apply_shortage_adjustment_from_1c(check):
         warehouse = Warehouse(code="SHORTAGES", name="Недовозы", fulfillment_1c_name="Недовозы")
         db.session.add(warehouse)
         db.session.flush()
+    adjustment = ShortageAdjustment.query.filter_by(
+        document_id=int(check.get("document_id") or 0), nomenclature_id=item.id
+    ).first()
+    previous_delta = adjustment.quantity if adjustment else 0
+    if adjustment is None:
+        adjustment = ShortageAdjustment(
+            document_id=int(check.get("document_id") or 0),
+            nomenclature_id=item.id,
+            document_number=str(check.get("document_number") or "") or None,
+            quantity=delta,
+        )
+        db.session.add(adjustment)
+    else:
+        adjustment.quantity = delta
+        adjustment.document_number = str(check.get("document_number") or adjustment.document_number or "") or None
+
+    # Повторная выгрузка той же сверки не должна повторно списывать товар.
+    delta_change = delta - previous_delta
+    if not delta_change:
+        return
     stock = UnplacedStock.query.filter_by(
         warehouse_id=warehouse.id, nomenclature_id=item.id
     ).first()
     if stock is None:
         stock = UnplacedStock(warehouse_id=warehouse.id, nomenclature_id=item.id, qty=0)
         db.session.add(stock)
-    stock.qty -= delta
+    stock.qty -= delta_change
 
 
 def _warehouse_name_for_1c(warehouse):

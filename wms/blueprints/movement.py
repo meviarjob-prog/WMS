@@ -23,6 +23,7 @@ from ..models import (
     MovementDocument,
     MovementLine,
     MovementReceiptDiscrepancy,
+    ShortageAdjustment,
     MarketplaceReturnMovement,
     Nomenclature,
     OzonArticleMapping,
@@ -1244,10 +1245,15 @@ def shortage_stock():
 
     item_ids = {stock.nomenclature_id for stock in stocks}
     shortage_by_item = defaultdict(float)
+    doprinato_by_item = defaultdict(float)
     excess_by_item = defaultdict(float)
     box_numbers_by_item = defaultdict(set)
 
     if item_ids:
+        for adjustment in ShortageAdjustment.query.filter(
+            ShortageAdjustment.nomenclature_id.in_(item_ids)
+        ).all():
+            doprinato_by_item[adjustment.nomenclature_id] += max(adjustment.quantity or 0, 0)
         discrepancies = MovementReceiptDiscrepancy.query.filter(
             MovementReceiptDiscrepancy.nomenclature_id.in_(item_ids)
         ).all()
@@ -1276,11 +1282,8 @@ def shortage_stock():
         # сверки и объясняет, почему итог уже закрыт.
         shortage = shortage_by_item.get(stock.nomenclature_id, 0)
         excess = excess_by_item.get(stock.nomenclature_id, 0)
-        # Допринятое количество уже вычтено из логического остатка склада
-        # «Недовозы» при сверке с 1С. Восстанавливаем его для отдельной
-        # колонки из баланса: недовоз − допринято − излишек = текущий итог.
         total = stock.qty or 0
-        doprinato = shortage - excess - total
+        doprinato = doprinato_by_item.get(stock.nomenclature_id, 0)
         if not stock.qty and not shortage and not excess:
             continue
         rows.append({

@@ -380,6 +380,21 @@ def test_1c_comment_doprinyato_reduces_shortage_stock(db, client_logged_in):
     )
     assert response.status_code == 200
     assert UnplacedStock.available(shortage.id, item.id) == 3
+    html = client_logged_in.get("/movement/shortages").get_data(as_text=True)
+    assert "Допринято" in html
+    assert ">2<" in html
+
+    # Повторная сверка той же строки не удваивает доприёмку.
+    client_logged_in.post(
+        "/integrations/1c/api/export/confirm",
+        json={"quantity_checks": [{
+            "document_type": "movement", "document_id": 900,
+            "document_number": "PER-900", "barcode": item.barcode,
+            "wms_qty": 0, "one_c_qty": 2, "comment": "Допринято на складе",
+        }]},
+        headers={"X-1C-Token": "test-token-comment"},
+    )
+    assert UnplacedStock.available(shortage.id, item.id) == 3
 
 
 def test_movement_shortage_reduces_physical_box_stock(db, client_logged_in):

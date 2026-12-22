@@ -1391,6 +1391,31 @@ class OneCQuantityCheck(db.Model):
         return self.one_c_qty - self.wms_qty
 
 
+class ShortageAdjustment(db.Model):
+    """Фактическая доприёмка по товару, подтверждённая 1С.
+
+    Храним отдельно от текущего остатка склада «Недовозы»: остаток может
+    включать ручные корректировки и другие движения, а колонка «Допринято»
+    должна показывать именно количество из 1С. Пара ключей документа и товара
+    делает повторную отправку одной сверки идемпотентной.
+    """
+
+    __tablename__ = "shortage_adjustments"
+    __table_args__ = (
+        db.UniqueConstraint("document_id", "nomenclature_id", name="uq_shortage_adjustment_doc_item"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    document_id = db.Column(db.Integer, nullable=False, index=True)
+    nomenclature_id = db.Column(db.Integer, db.ForeignKey("nomenclature.id"), nullable=False, index=True)
+    quantity = db.Column(db.Float, nullable=False, default=0)
+    document_number = db.Column(db.String(50), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    nomenclature = db.relationship("Nomenclature")
+
+
 class MovementLine(db.Model):
     """Один отсканированный короб в списке перемещения. from_* — снимок
     расположения короба на момент сканирования, to_cell_id — ячейка
