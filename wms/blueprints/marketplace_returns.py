@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 import click
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
 from ..extensions import db
 from ..models import (
@@ -17,6 +17,7 @@ from ..models import (
     MarketplaceReturnSync,
     MovementDocument,
     Nomenclature,
+    OzonArticleMapping,
     UnplacedStock,
     Warehouse,
 )
@@ -214,9 +215,24 @@ def _find_nomenclature(barcode, offer_id="", product_name="", size=""):
         item = Nomenclature.query.filter_by(name=product_name).first()
         if item is not None:
             return item
-    item = Nomenclature.find_by_barcode(barcode)
-    if item is None and offer_id:
-        item = Nomenclature.query.filter_by(sku=offer_id).first()
+    # Сначала используем загруженный каталог Ozon: его артикул не обязан
+    # совпадать с внутренним SKU WMS, но однозначно ведёт к нашему ШК.
+    if offer_id:
+        mapping = OzonArticleMapping.query.filter_by(article=offer_id).first()
+        if mapping is None:
+            mapping = OzonArticleMapping.query.filter(
+                func.lower(OzonArticleMapping.article) == offer_id.casefold()
+            ).first()
+        if mapping is not None:
+            item = Nomenclature.find_by_barcode(mapping.barcode)
+            if item is not None:
+                return item
+
+    # Если каталога нет, пробуем SKU WMS. Он надёжнее штрихкода возвратного
+    # ярлыка, который может быть внутренним кодом площадки.
+    item = Nomenclature.query.filter_by(sku=offer_id).first() if offer_id else None
+    if item is None:
+        item = Nomenclature.find_by_barcode(barcode)
     return item
 
 
@@ -615,6 +631,14 @@ def decide(return_id):
     decision = request.form.get("decision", "")
     if decision not in DECISIONS:
         abort(400)
+    # Сначала сопоставляем возврат с карточкой WMS. Это нужно сделать до
+    # создания движения «забор»: иначе в историю и последующий документ 1С
+    # попадёт только название маркетплейса.
+    resolved_nomenclature = _find_nomenclature(
+        record.product_barcode, record.offer_id or "", record.product_name, record.size
+    )
+    if resolved_nomenclature is not None:
+        record.nomenclature = resolved_nomenclature
     # Сканирование является фактом приёма возврата в работу. Поэтому
     # отдельная кнопка «Забрали из ПВЗ» не обязательна: если запись ещё не
     # была отмечена вручную, сразу создаём движение на склад возвратов.
@@ -634,10 +658,6 @@ def decide(return_id):
             quantity=record.quantity,
             performed_by=current_user,
         ))
-    if record.nomenclature is None and record.product_barcode:
-        record.nomenclature = _find_nomenclature(
-            record.product_barcode, record.offer_id or "", record.product_name, record.size
-        )
     destination = _decision_destination(decision)
     if decision == "sale" and request.form.get("sale_warehouse_id"):
         # Старые ссылки/API-клиенты могут передавать склад явно; новая

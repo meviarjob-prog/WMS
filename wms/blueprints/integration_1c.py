@@ -8,6 +8,7 @@
 из общей проверки логина в wms/__init__.py — см. API_1C_PUBLIC_ENDPOINTS.
 """
 
+import re
 import secrets
 from datetime import datetime, time, timedelta
 
@@ -20,6 +21,7 @@ from ..models import (
     AppSetting, InventoryDocument, MovementDocument, OneCQuantityCheck,
     ShortageAdjustment,
     ReceivingDocument, SupplierReturn, MarketplaceReturnMovement, Nomenclature,
+    OzonArticleMapping,
     UnplacedStock, Warehouse,
 )
 
@@ -338,7 +340,37 @@ def _marketplace_return_movement_payload(movement):
 
 
 def _local_return_nomenclature(movement, ret):
-    """Выбирает локальную карточку WMS по названию и размеру возврата."""
+    """Возвращает именно карточку WMS, а не название стикера МП.
+
+    У маркетплейса название часто отличается от названия карточки в WMS.
+    Поэтому явная карточка движения имеет приоритет, затем ищем по SKU/offer
+    и только после этого по названию. Это важно для выгрузки в 1С: в поле
+    ``name`` должно уходить наше название, а не заголовок товара МП.
+    """
+    if movement.nomenclature is not None:
+        return movement.nomenclature
+    if ret.nomenclature is not None:
+        return ret.nomenclature
+
+    for sku in (getattr(ret, "offer_id", None), getattr(ret, "marketplace_product_id", None)):
+        sku = (sku or "").strip()
+        if sku:
+            item = Nomenclature.query.filter_by(sku=sku).first()
+            if item is not None:
+                return item
+            # Загруженный каталог Ozon хранит пару «наш ШК → артикул Ozon».
+            # Артикул Ozon не обязан совпадать с внутренним SKU WMS, поэтому
+            # сначала разворачиваем его обратно в наш штрихкод.
+            mapping = OzonArticleMapping.query.filter_by(article=sku).first()
+            if mapping is None:
+                mapping = OzonArticleMapping.query.filter(
+                    func.lower(OzonArticleMapping.article) == sku.casefold()
+                ).first()
+            if mapping is not None:
+                item = Nomenclature.find_by_barcode(mapping.barcode)
+                if item is not None:
+                    return item
+
     name = (ret.product_name or "").strip()
     size = (ret.size or "").strip()
     if name and size:
@@ -349,7 +381,22 @@ def _local_return_nomenclature(movement, ret):
         item = Nomenclature.query.filter_by(name=name).first()
         if item is not None:
             return item
-    return movement.nomenclature or ret.nomenclature
+
+    # Убираем различия регистра, ё/е, дефисов и лишних пробелов. Так карточка
+    # находится даже если МП прислал немного иначе оформленное название.
+    def key(value):
+        return re.sub(r"[^a-zа-я0-9]+", "", (value or "").casefold().replace("ё", "е"))
+
+    name_key = key(name)
+    size_key = key(size)
+    if name_key:
+        candidates = Nomenclature.query
+        if size:
+            candidates = candidates.filter(Nomenclature.size == size)
+        for item in candidates.all():
+            if key(item.name) == name_key and (not size_key or key(item.size) == size_key):
+                return item
+    return None
 
 
 def _aggregated_lines(lines):

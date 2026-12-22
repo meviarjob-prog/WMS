@@ -11,6 +11,7 @@ from wms.models import (
     MarketplaceReturn,
     MarketplaceReturnMovement,
     Nomenclature,
+    OzonArticleMapping,
     UnplacedStock,
     User,
     Warehouse,
@@ -263,6 +264,54 @@ def test_return_export_prefers_local_item_by_name_and_size(db):
     payload = _marketplace_return_movement_payload(movement)
     assert payload["lines"][0]["barcode"] == "LOCAL-460"
     assert payload["lines"][0]["name"] == "Куртка MEVIAR"
+
+
+def test_return_export_uses_wms_card_by_offer_id_when_marketplace_name_differs(db):
+    local = Nomenclature(
+        sku="OZON-OFFER-42", barcode="WMS-460", name="Карточка WMS: свитер каштан", size="52-54"
+    )
+    db.session.add(local)
+    db.session.commit()
+    record = MarketplaceReturn(
+        marketplace="ozon", external_id="offer-match", sticker_code="OZ-STICKER-42",
+        product_name="Свитер женский оверсайз MEVIAR Каштан вязаный",
+        offer_id="OZON-OFFER-42", product_barcode="OZON-LABEL-42", size="52-54", quantity=1,
+    )
+    db.session.add(record)
+    db.session.commit()
+    movement = MarketplaceReturnMovement(
+        marketplace_return=record, operation="sale",
+        to_warehouse=Warehouse(code="RET-OFFER", name="Основной"), quantity=1,
+    )
+    db.session.add(movement)
+    db.session.commit()
+
+    payload = _marketplace_return_movement_payload(movement)
+    assert payload["lines"][0] == {"barcode": "WMS-460", "name": "Карточка WMS: свитер каштан", "qty": 1}
+
+
+def test_return_export_uses_loaded_ozon_article_catalog(db):
+    local = Nomenclature(sku="WMS-77", barcode="460-CARD", name="Наша карточка Ozon", size="L")
+    db.session.add(local)
+    db.session.add(OzonArticleMapping(barcode="460-CARD", article="OZ-ARTICLE-77"))
+    db.session.commit()
+    record = MarketplaceReturn(
+        marketplace="ozon", external_id="catalog-match", sticker_code="OZ-STICKER-CATALOG",
+        product_name="Название из отчета Ozon", offer_id="OZ-ARTICLE-77",
+        product_barcode="OZ-STICKER-BARCODE", size="L", quantity=1,
+    )
+    db.session.add(record)
+    db.session.commit()
+    movement = MarketplaceReturnMovement(
+        marketplace_return=record, operation="sale",
+        to_warehouse=Warehouse(code="RET-CATALOG", name="Основной"), quantity=1,
+    )
+    db.session.add(movement)
+    db.session.commit()
+
+    payload = _marketplace_return_movement_payload(movement)
+    assert payload["lines"][0]["barcode"] == "460-CARD"
+    assert payload["lines"][0]["name"] == "Наша карточка Ozon"
 
 
 def test_index_shows_return_warehouse_stock(client_logged_in, db):
