@@ -263,7 +263,7 @@ class User(UserMixin, db.Model):
         # видели даже администраторы. Доступ получает только специальная
         # учетная запись с ролью developer, которая не назначается через UI.
         if section == "marketplace_returns":
-            return self.role == "developer"
+            return self.is_admin or self.role == "developer"
         if section == "movement" and self.role == "developer":
             return True
         if self.is_admin or section not in SECTION_CODES:

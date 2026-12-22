@@ -59,13 +59,11 @@ def test_admin_bypasses_section_restriction(db, client, admin_user):
     assert client.get("/movement/").status_code == 200
 
 
-def test_marketplace_returns_is_developer_only(db, client, admin_user):
-    """Закрытый раздел не должен открываться администратору или обычному
-    сотруднику; специальная роль разработчика открывает его напрямую."""
+def test_marketplace_returns_available_to_admin_and_developer(db, client, admin_user):
+    """Возвраты доступны администратору и закрытой роли разработчика."""
     _login_as(client, admin_user)
     admin_response = client.get("/marketplace-returns/")
-    assert admin_response.status_code == 302
-    assert "/" == admin_response.headers["Location"]
+    assert admin_response.status_code == 200
 
     developer = User.query.filter_by(role="developer").first()
     assert developer is not None
