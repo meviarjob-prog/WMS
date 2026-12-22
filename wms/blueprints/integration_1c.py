@@ -1122,6 +1122,10 @@ def pending():
     receiving_adjustments = _receiving_adjustments_candidates()
     supplier_return_groups = _supplier_returns_export()
     movement_corrections = _movement_corrections_candidates()
+    marketplace_return_movements = MarketplaceReturnMovement.query.filter(
+        MarketplaceReturnMovement.document_id.is_(None),
+        MarketplaceReturnMovement.synced_to_1c_at.is_(None),
+    ).order_by(MarketplaceReturnMovement.created_at.desc()).all()
 
     return render_template(
         "integration_1c/pending.html",
@@ -1130,6 +1134,7 @@ def pending():
         receiving_adjustments=receiving_adjustments,
         supplier_return_groups=supplier_return_groups,
         movement_corrections=movement_corrections,
+        marketplace_return_movements=marketplace_return_movements,
     )
 
 
@@ -1240,6 +1245,60 @@ def toggle_movement_correction(doc_id):
     doc.composition_changed_at = None
     db.session.commit()
     flash(f"Перемещение {doc.number} убрано из очереди коррекции 1С", "success")
+    return redirect(url_for("integration_1c.pending"))
+
+
+@bp.route("/pending/marketplace-return-movement/<int:movement_id>/toggle", methods=["POST"])
+def toggle_marketplace_return_movement(movement_id):
+    """Исключить старое отдельное движение возврата из очереди 1С.
+
+    Такие строки не связаны с обычным документом перемещения и раньше
+    оставались в очереди после ошибок по старым складам ПВЗ. Пометка времени
+    имитирует подтверждение 1С, но не удаляет историю возврата в WMS.
+    """
+    guard = _admin_required()
+    if guard:
+        return guard
+
+    movement = MarketplaceReturnMovement.query.get_or_404(movement_id)
+    if movement.document_id is not None:
+        flash("Это движение уже входит в документ перемещения и отдельно не очищается", "warning")
+    else:
+        movement.synced_to_1c_at = datetime.utcnow() if movement.synced_to_1c_at is None else None
+        db.session.commit()
+        flash(
+            "Перемещение возврата убрано из очереди 1С"
+            if movement.synced_to_1c_at else "Перемещение возврата возвращено в очередь 1С",
+            "success",
+        )
+    return redirect(url_for("integration_1c.pending"))
+
+
+@bp.route("/pending/marketplace-return-movements/exclude", methods=["POST"])
+def exclude_marketplace_return_movements():
+    """Групповое исключение выбранных старых движений возвратов."""
+    guard = _admin_required()
+    if guard:
+        return guard
+
+    selected_ids = {
+        int(value) for value in (request.form.getlist("movement_ids") or [])
+        if str(value).isdigit()
+    }
+    pending = MarketplaceReturnMovement.query.filter(
+        MarketplaceReturnMovement.id.in_(selected_ids),
+        MarketplaceReturnMovement.document_id.is_(None),
+        MarketplaceReturnMovement.synced_to_1c_at.is_(None),
+    ).all() if selected_ids else []
+    if not pending:
+        flash("Выберите хотя бы одно перемещение возврата", "danger")
+        return redirect(url_for("integration_1c.pending"))
+
+    now = datetime.utcnow()
+    for movement in pending:
+        movement.synced_to_1c_at = now
+    db.session.commit()
+    flash(f"Из очереди 1С убрано перемещений возвратов: {len(pending)}", "success")
     return redirect(url_for("integration_1c.pending"))
 
 

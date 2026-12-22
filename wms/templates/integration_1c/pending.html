@@ -161,6 +161,39 @@
   </table>
   </form>
 </div>
+
+<div class="card p-3 mt-4">
+  <h5>Перемещения возвратов маркетплейсов <span class="badge bg-secondary">{{ marketplace_return_movements|length }}</span></h5>
+  <p class="text-muted small">Отдельные старые движения возвратов, которые ещё не входят в обычный документ перемещения. Если 1С не принимает их из-за старого склада ПВЗ, их можно убрать из очереди без удаления истории возврата.</p>
+  <form method="post" action="{{ url_for('integration_1c.exclude_marketplace_return_movements') }}"
+        id="marketplaceReturnMovementsForm"
+        onsubmit="return confirm('Убрать выбранные перемещения возвратов из очереди 1С?');">
+    <div class="d-flex align-items-center gap-2 mb-2">
+      <button type="submit" class="btn btn-sm btn-outline-danger" id="excludeSelectedMarketplaceReturns" disabled>✕ Убрать выбранные из выгрузки</button>
+      <span class="text-muted small" id="selectedMarketplaceReturnsCount">Выбрано: 0</span>
+    </div>
+    <table class="table table-sm align-middle mb-0">
+      <thead><tr><th style="width:2.5rem"><input class="form-check-input" type="checkbox" id="selectAllMarketplaceReturns" aria-label="Выбрать все перемещения возвратов"></th><th>Номер</th><th>Площадка</th><th>Товар</th><th>Откуда</th><th>Куда</th><th>Операция</th><th></th></tr></thead>
+      <tbody>
+      {% for item in marketplace_return_movements %}
+        {% set ret = item.marketplace_return %}
+        <tr>
+          <td><input class="form-check-input marketplace-return-checkbox" type="checkbox" name="movement_ids" value="{{ item.id }}" aria-label="Выбрать возврат RET-{{ item.id }}"></td>
+          <td>RET-{{ item.id }}</td>
+          <td>{{ ret.marketplace_label() if ret else '—' }}</td>
+          <td>{{ (item.nomenclature.name if item.nomenclature else (ret.product_name if ret else '—')) }}</td>
+          <td>{{ item.from_warehouse.name if item.from_warehouse else '—' }}</td>
+          <td>{{ item.to_warehouse.name if item.to_warehouse else '—' }}</td>
+          <td>{{ {'sale': 'В продажу', 'charity': 'Благотворительность', 'disposal': 'Утилизация', 'pickup': 'Забор'}.get(item.operation, item.operation) }}</td>
+          <td class="text-end"><button type="submit" class="btn btn-sm btn-outline-danger" formaction="{{ url_for('integration_1c.toggle_marketplace_return_movement', movement_id=item.id) }}" onclick="return confirm('Убрать RET-{{ item.id }} из очереди 1С?');">✕ Убрать</button></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="8" class="text-muted">Очередь пуста</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </form>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -203,6 +236,27 @@
     selectAll.indeterminate = selected > 0 && selected < checkboxes.length;
   };
 
+  selectAll.addEventListener('change', () => {
+    checkboxes.forEach((checkbox) => { checkbox.checked = selectAll.checked; });
+    updateSelection();
+  });
+  checkboxes.forEach((checkbox) => checkbox.addEventListener('change', updateSelection));
+  updateSelection();
+})();
+
+(() => {
+  const selectAll = document.getElementById('selectAllMarketplaceReturns');
+  const checkboxes = Array.from(document.querySelectorAll('.marketplace-return-checkbox'));
+  const submitButton = document.getElementById('excludeSelectedMarketplaceReturns');
+  const counter = document.getElementById('selectedMarketplaceReturnsCount');
+  if (!selectAll || !submitButton || !counter) return;
+  const updateSelection = () => {
+    const selected = checkboxes.filter((checkbox) => checkbox.checked).length;
+    counter.textContent = `Выбрано: ${selected}`;
+    submitButton.disabled = selected === 0;
+    selectAll.checked = checkboxes.length > 0 && selected === checkboxes.length;
+    selectAll.indeterminate = selected > 0 && selected < checkboxes.length;
+  };
   selectAll.addEventListener('change', () => {
     checkboxes.forEach((checkbox) => { checkbox.checked = selectAll.checked; });
     updateSelection();
