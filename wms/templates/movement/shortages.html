@@ -14,7 +14,6 @@
     <table class="table table-sm table-mobile-compact align-middle mb-0">
       <thead>
         <tr>
-          <th>Короб</th>
           <th>Товары</th>
           <th class="text-end">Недовоз</th>
           <th class="text-end">Излишек</th>
@@ -24,7 +23,6 @@
       <tbody>
       {% for row in rows %}
         <tr>
-          <td class="text-nowrap">{{ row.box }}</td>
           <td>
             <div class="fw-semibold">{{ row.item.name }}</div>
             <div class="small text-muted">ШК: {{ row.item.barcode or '—' }}{% if row.item.sku %} · Артикул: {{ row.item.sku }}{% endif %}</div>
@@ -34,13 +32,13 @@
           <td class="text-end fw-bold {{ 'text-danger' if row.total < 0 else '' }}">{{ row.total|qty }}</td>
         </tr>
       {% else %}
-        <tr><td colspan="5" class="text-muted">На складе недовозов нет позиций</td></tr>
+        <tr><td colspan="4" class="text-muted">На складе недовозов нет позиций</td></tr>
       {% endfor %}
       </tbody>
       {% if rows %}
       <tfoot>
         <tr class="fw-bold border-top">
-          <td colspan="2">Итого</td>
+          <td>Итого</td>
           <td class="text-end text-danger">{{ total_shortage|qty }}</td>
           <td class="text-end text-info-emphasis">{{ total_excess|qty }}</td>
           <td class="text-end">{{ total_stock|qty }}</td>
