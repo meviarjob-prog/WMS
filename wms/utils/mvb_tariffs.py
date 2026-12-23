@@ -49,7 +49,7 @@ WB_PETERSBURG_PALLET_PRICE = 550
 def tariff_city_key(name):
     name = re.sub(r"[-–—]", " ", (name or "").lower().replace("ё", "е"))
     name = re.sub(r"\b(?:сц|рфц|спб|fbo/fbs)\b", " ", name)
-    name = " ".join(name.split())
+    name = " ".join(name.split()).replace("софино", "софьино")
     return re.sub(r"^ниж новгород\b", "нижний новгород", name)
 
 

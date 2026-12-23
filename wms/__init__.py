@@ -13,6 +13,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from .config import Config, INSTANCE_DIR
 from .extensions import db, login_manager
 from .paths import resource_dir
+from .utils.mvb_destinations import seed_reference_destinations
 from .utils.mvb_tariffs import apply_reference_tariffs
 from .utils.timezone import to_moscow
 
@@ -946,6 +947,7 @@ def create_app(config_class=Config):
         if not app.config.get("TESTING"):
             _seed_mvb_default_prices()
             apply_reference_tariffs(db, MVB_DEFAULT_PICKUP_ZONES)
+            seed_reference_destinations(db, _mvb_preset_schedule)
             _seed_mvb_default_schedules()
         _bootstrap_admin()
         _bootstrap_developer()

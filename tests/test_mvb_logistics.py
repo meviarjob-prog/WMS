@@ -1842,6 +1842,37 @@ def test_reference_tariffs_update_existing_prices_once(db):
     assert zone.price == 1850
 
 
+def test_reference_destinations_include_obukhovo_with_tariff_and_schedule(db, client):
+    from wms import MVB_DEFAULT_PICKUP_ZONES, _mvb_preset_schedule
+    from wms.models import MvbCity
+    from wms.utils.mvb_destinations import REFERENCE_DESTINATIONS, seed_reference_destinations
+    from wms.utils.mvb_tariffs import apply_reference_tariffs, tariff_city_key
+
+    db.session.add_all([
+        MvbCity(name="Радумля СЦ"),
+        MvbDestination(marketplace="wb", city="Радумля СЦ", is_active=False),
+    ])
+    db.session.commit()
+    apply_reference_tariffs(db, MVB_DEFAULT_PICKUP_ZONES)
+    seed_reference_destinations(db, _mvb_preset_schedule)
+    seed_reference_destinations(db, _mvb_preset_schedule)
+
+    destinations = MvbDestination.query.all()
+    assert len(destinations) == 60
+    assert {(d.marketplace, tariff_city_key(d.value)) for d in destinations} == {
+        (marketplace, tariff_city_key(name))
+        for marketplace, names in REFERENCE_DESTINATIONS.items() for name in names
+    }
+    assert all(d.schedule_json for d in destinations if d.is_active)
+    assert MvbDestination.find("wb", "Радумля СЦ").is_active is False
+
+    dest = MvbDestination.find("wb", "Обухово")
+    city = MvbCity.find(dest.city)
+    assert [MvbPriceTier.price_for("sc", n, city.id) for n in (1, 11)] == [550, 420]
+    _login(client, _user("obukhovo_client", "mvb_client", _mvb_client()))
+    assert "Обухово" in client.get("/mvb/orders/new").get_data(as_text=True)
+
+
 def test_pallet_cost_uses_marketplace_and_destination_rate(db, client):
     from wms.blueprints.mvb import _recalc_pallet_costs
 
