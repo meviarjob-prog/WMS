@@ -187,46 +187,61 @@ def fetch_wb_returns_at_pickup_points(token, date_from, date_to, **kw):
     статусы, подтверждающие фактическое получение возврата продавцом.
     """
     rows = []
-    offset = 0
-    while True:
-        data = wb_request(
-            token,
-            "GET",
-            "/api/analytics/v1/item-returns",
-            params={
-                "dateFrom": date_from,
-                "dateTo": date_to,
-                "status": "active",
-                "limit": 1000,
-                "offset": offset,
-                "locale": "ru",
-            },
-            base_url=WB_ANALYTICS_API_BASE,
-            allow_no_content=True,
-            **kw,
-        )
-        report = data.get("report") or []
-        for row in report:
-            status = str(row.get("returnStatus") or "").casefold().replace("ё", "е")
-            # WB не публикует отдельный машинный enum для этого состояния;
-            # ориентируемся на текст returnStatus отчёта. «Получен продавцом»,
-            # «возврат получен» и «товар возвращён продавцу» — фактический
-            # результат забора. Статусы ПВЗ/«готов к выдаче» не загружаем.
-            received = (
-                status.startswith("получен")
-                or status.startswith("получено")
-                or "получен продавцом" in status
-                or "получено продавцом" in status
-                or "товар получен" in status
-                or "возврат получен" in status
-                or "возвращен продавцу" in status
-                or "возвращен продавцу" in status
-                or "передан продавцу" in status
+    seen = set()
+    # После фактического получения WB переносит возврат во вкладку «История».
+    # Поэтому запрашиваем архив; active оставляем вторым источником для аккаунтов,
+    # где запись ещё некоторое время остаётся активной.
+    for report_status in ("archive", "active"):
+        offset = 0
+        while True:
+            data = wb_request(
+                token,
+                "GET",
+                "/api/analytics/v1/item-returns",
+                params={
+                    "dateFrom": date_from,
+                    "dateTo": date_to,
+                    "status": report_status,
+                    "limit": 1000,
+                    "offset": offset,
+                    "locale": "ru",
+                },
+                base_url=WB_ANALYTICS_API_BASE,
+                allow_no_content=True,
+                **kw,
             )
-            if received:
-                rows.append(row)
-        offset += len(report)
-        total = int(data.get("count") or 0)
-        if not report or len(report) < 1000 or (total and offset >= total):
-            break
+            report = data.get("report") or []
+            for row in report:
+                if is_wb_return_received_status(row.get("returnStatus")):
+                    key = (
+                        row.get("stickerId")
+                        or row.get("trackingNumber")
+                        or row.get("orderId")
+                        or row.get("srid")
+                        or row.get("nmId")
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        rows.append(row)
+            offset += len(report)
+            total = int(data.get("count") or 0)
+            if not report or len(report) < 1000 or (total and offset >= total):
+                break
     return rows
+
+
+def is_wb_return_received_status(value):
+    """True when WB status confirms that the return was handed to the seller."""
+    status = str(value or "").casefold().replace("ё", "е").strip()
+    return (
+        status.startswith("получен")
+        or status.startswith("получено")
+        or status.startswith("выдан")
+        or status.startswith("забран")
+        or "получен продавцом" in status
+        or "получено продавцом" in status
+        or "товар получен" in status
+        or "возврат получен" in status
+        or "возвращен продавцу" in status
+        or "передан продавцу" in status
+    )

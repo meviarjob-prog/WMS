@@ -157,6 +157,25 @@ def test_ozon_uses_return_label_barcode_for_tsd_scan(app):
     assert normalized["product_barcode"] == "4601234567890"
 
 
+def test_ozon_normalizes_new_visual_status_shape_and_logistic_barcode(app):
+    row = {
+        "id": "ozon-received-1",
+        "product": {"barcode": "4601234567890", "name": "Товар Ozon"},
+        "visual": {
+            "status": {"sys_name": "ReceivedBySeller", "display_name": "Получен"},
+            "change_moment": "2026-12-23T10:00:00Z",
+        },
+        "logistic": {"barcode": "ii-received-sticker", "return_date": "2026-12-22T10:00:00Z"},
+    }
+
+    with app.app_context():
+        normalized = _ozon_normalized(row)
+
+    assert normalized["status_code"] == "ReceivedBySeller"
+    assert normalized["status_name"] == "Получен"
+    assert normalized["sticker_code"] == "ii-received-sticker"
+
+
 def test_pickup_and_tsd_decision_do_not_create_unplaced_stock(client_logged_in, db):
     item = _item()
     record = _return(item)

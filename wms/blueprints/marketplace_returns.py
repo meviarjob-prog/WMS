@@ -22,7 +22,11 @@ from ..models import (
     Warehouse,
 )
 from ..utils.ozon_api import OzonApiError, fetch_returns_at_pickup_points
-from ..utils.wb_api import WbApiError, fetch_wb_returns_at_pickup_points
+from ..utils.wb_api import (
+    WbApiError,
+    fetch_wb_returns_at_pickup_points,
+    is_wb_return_received_status,
+)
 from ..utils.numbering import next_number
 from ..utils.timezone import to_moscow
 from .integration_ozon import get_ozon_credentials
@@ -239,17 +243,7 @@ def _find_nomenclature(barcode, offer_id="", product_name="", size=""):
 def _wb_normalized(row):
     barcode = _str(row.get("sku"))
     status_name = _str(row.get("returnStatus"))
-    status_normalized = status_name.casefold().replace("ё", "е")
-    received = (
-        status_normalized.startswith("получен")
-        or status_normalized.startswith("получено")
-        or "получен продавцом" in status_normalized
-        or "получено продавцом" in status_normalized
-        or "товар получен" in status_normalized
-        or "возврат получен" in status_normalized
-        or "возвращен продавцу" in status_normalized
-        or "передан продавцу" in status_normalized
-    )
+    received = is_wb_return_received_status(status_name)
     external_id = _stable_id(
         "wb", row, [row.get("orderId"), barcode, row.get("readyToReturnDt"), row.get("stickerId")]
     )
@@ -280,11 +274,22 @@ def _wb_normalized(row):
 
 
 def _ozon_visual_status(row):
-    visual = row.get("visual_status") or {}
+    # Новый ответ /v1/returns/list содержит visual.status, старые ответы —
+    # visual_status. Поддерживаем оба варианта, иначе ReceivedBySeller не
+    # распознаётся и возврат не попадает на склад возвратов.
+    visual = row.get("visual_status") or row.get("visual") or {}
     if isinstance(visual, dict):
+        if isinstance(visual.get("status"), dict):
+            visual = visual["status"]
+        status_value = visual.get("sys_name") or visual.get("status_id") or visual.get("id") or visual.get("code")
         return (
-            _str(visual.get("status_id") or visual.get("id") or visual.get("code")),
-            _str(visual.get("display_name") or visual.get("name") or visual.get("status_name")),
+            _str(status_value),
+            _str(
+                visual.get("display_name")
+                or visual.get("name")
+                or visual.get("status_name")
+                or visual.get("sys_name")
+            ),
         )
     return _str(visual), _str(visual)
 
@@ -304,6 +309,9 @@ def _ozon_normalized(row):
     )
     if isinstance(return_label_barcodes, str):
         return_label_barcodes = [return_label_barcodes]
+    logistic = row.get("logistic") or {}
+    if not isinstance(logistic, dict):
+        logistic = {}
     return_sticker = _str(
         row.get("return_label_barcode")
         or row.get("returnLabelBarcode")
@@ -320,6 +328,7 @@ def _ozon_normalized(row):
         or exemplar.get("barcode")
         or exemplar.get("id")
         or row.get("tracking_number")
+        or logistic.get("barcode")
     )
     barcode = _str(
         product.get("barcode") or row.get("product_barcode") or exemplar.get("product_barcode")
@@ -352,10 +361,15 @@ def _ozon_normalized(row):
         "pickup_point": location,
         "available_at": _dt(
             row.get("logistic_return_date") or row.get("visual_status_change_moment")
-            or row.get("created_at")
+            or logistic.get("return_date") or row.get("created_at")
         ),
         "expires_at": _dt(row.get("expiration_date") or row.get("giveout_expiration_date")),
-        "source_updated_at": _dt(row.get("visual_status_change_moment") or row.get("updated_at")),
+        "source_updated_at": _dt(
+            row.get("visual_status_change_moment")
+            or (row.get("visual") or {}).get("change_moment")
+            if isinstance(row.get("visual"), dict)
+            else row.get("updated_at")
+        ),
         "nomenclature": _find_nomenclature(
             barcode, offer_id,
             product_name=_str(product.get("name") or row.get("product_name")),
