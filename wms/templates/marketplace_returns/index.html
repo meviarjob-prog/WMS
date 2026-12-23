@@ -4,7 +4,7 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
   <div>
     <h1 class="h3 mb-1">Возвраты маркетплейсов</h1>
-    <div class="text-muted">Только товары, которые уже находятся в ПВЗ и готовы к забору</div>
+    <div class="text-muted">Только товары, которые уже забрали из ПВЗ</div>
   </div>
   <div class="d-flex gap-2">
     <a class="btn btn-primary" href="{{ url_for('marketplace_returns.scan') }}">📱 Обработка через ТСД</a>
@@ -84,11 +84,7 @@
     <td>{{ r.expires_at|msk if r.expires_at else '—' }}</td>
     <td>{{ r.workflow_status() }}{% if r.current_warehouse %}<div class="small text-muted">{{ r.current_warehouse.name }}</div>{% endif %}</td>
     <td class="text-end">
-      {% if not r.picked_up_at and r.is_active %}
-      <form method="post" action="{{ url_for('marketplace_returns.pickup', return_id=r.id) }}" onsubmit="return confirm('Подтвердить забор этого возврата из ПВЗ?')">
-        <button class="btn btn-sm btn-success">Забрали из ПВЗ</button>
-      </form>
-      {% elif r.picked_up_at and not r.decision %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('marketplace_returns.scan') }}">Проверить</a>{% endif %}
+      {% if r.picked_up_at and not r.decision %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('marketplace_returns.scan') }}">Проверить</a>{% endif %}
     </td>
   </tr>
   {% else %}<tr><td colspan="7" class="text-center text-muted py-5">Возвратов по выбранным условиям нет</td></tr>{% endfor %}

@@ -442,7 +442,10 @@ def index():
     state = request.args.get("state", "active")
     marketplace = request.args.get("marketplace", "")
     q = request.args.get("q", "").strip()
-    query = MarketplaceReturn.query
+    # Рабочий раздел показывает только возвраты, которые уже фактически
+    # забрали из ПВЗ. Строки «в пути/готов к выдаче/ожидает забора» могут
+    # оставаться в истории синхронизации, но не попадают в этот список.
+    query = MarketplaceReturn.query.filter(MarketplaceReturn.picked_up_at.isnot(None))
     if state == "active":
         query = query.filter(MarketplaceReturn.is_active.is_(True))
     elif state == "archive":

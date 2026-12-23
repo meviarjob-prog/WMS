@@ -341,6 +341,19 @@ def test_index_shows_return_warehouse_stock(client_logged_in, db):
     assert UnplacedStock.query.count() == 0
 
 
+def test_index_hides_returns_not_picked_up_from_pvz(client_logged_in, db):
+    item = _item()
+    record = _return(item)
+
+    response = client_logged_in.get("/marketplace-returns/")
+    assert response.status_code == 200
+    assert "STICKER-1" not in response.get_data(as_text=True)
+
+    client_logged_in.post(f"/marketplace-returns/{record.id}/pickup")
+    response = client_logged_in.get("/marketplace-returns/")
+    assert "STICKER-1" in response.get_data(as_text=True)
+
+
 def test_pickup_rejects_return_no_longer_at_pickup_point(client_logged_in, db):
     record = _return(_item())
     record.is_active = False
