@@ -1812,6 +1812,57 @@ def test_default_prices_seeded_once_and_pickup_zones(db, client):
     assert "Зона *" in client.get("/mvb/prices").get_data(as_text=True)
 
 
+def test_reference_tariffs_update_existing_prices_once(db):
+    from wms import MVB_DEFAULT_PICKUP_ZONES, _seed_mvb_default_prices
+    from wms.models import MvbCity, MvbPickupZone
+    from wms.utils.mvb_tariffs import apply_reference_tariffs
+
+    _seed_mvb_default_prices()
+    city = MvbCity(name="Краснодар Южный 1 РФЦ")
+    db.session.add(city)
+    db.session.flush()
+    db.session.add_all([
+        MvbPriceTier(kind="sc", city_id=city.id, min_boxes=1, price_per_box=350),
+        MvbPriceTier(kind="sc", city_id=city.id, min_boxes=11, price_per_box=280),
+    ])
+    zone = MvbPickupZone.query.filter_by(name="Хабез").one()
+    zone.price = 1700
+    db.session.commit()
+
+    apply_reference_tariffs(db, MVB_DEFAULT_PICKUP_ZONES)
+    assert MvbPriceTier.price_for("sc", 20, city.id) == 300
+    assert [MvbPriceTier.price_for("sc", n, MvbCity.find("Уфа").id) for n in (1, 11, 16)] == [1050, 870, 790]
+    assert MvbPriceTier.price_for("sc", 11, MvbCity.find("Софьино Быково").id) == 420
+    assert MvbPriceTier.price_for("sc", 1, MvbCity.find("Крыловская").id) == 330
+    assert zone.price == 1800
+
+    zone.price = 1850
+    db.session.commit()
+    apply_reference_tariffs(db, MVB_DEFAULT_PICKUP_ZONES)
+    assert zone.price == 1850
+
+
+def test_pallet_cost_uses_marketplace_and_destination_rate(db, client):
+    from wms.blueprints.mvb import _recalc_pallet_costs
+
+    staff = _user("tariff_staff", "mvb_admin")
+    buyer = _user("tariff_buyer", "mvb_client", _mvb_client())
+    _login(client, buyer)
+    client.post("/mvb/orders/new", data=_multi_order_form(
+        line_marketplace=["wb", "ozon"], line_destination=["СПБ Шушары 2", "Шушары РФЦ"],
+        line_boxes=["6", "6"],
+    ))
+    order = MvbOrder.query.one()
+    client.post(f"/mvb/orders/{order.id}/confirm")
+    _login(client, staff)
+    client.post("/mvb/pallets", data={"count": "2"})
+    for line, pallet in zip(order.lines, MvbPallet.query.order_by(MvbPallet.id)):
+        for box in line.boxes:
+            box.pallet_id = pallet.id
+    _recalc_pallet_costs([order])
+    assert order.pallet_cost == 550 + 500
+
+
 def test_pallet_cost_from_threshold_and_pallet_limit(db, client):
     """Палетирование: клиенту — только от порога коробов (по умолчанию 10),
     цена × число паллет по максимуму коробов (по умолчанию 20); больше

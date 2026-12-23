@@ -25,6 +25,7 @@ from sqlalchemy.orm import selectinload
 
 from .. import _mvb_preset_schedule
 from ..extensions import db
+from ..utils.mvb_tariffs import PALLET_PRICE, PALLET_PRICE_KEY, WB_PETERSBURG_PALLET_PRICE, pallet_price_for
 from ..models import (
     MVB_BOX_STATUS_LABELS, MVB_BOX_STATUS_ORDER, MVB_BOX_STATUSES, MVB_DELIVERY_METHODS,
     MVB_DROPOFF_CITIES, MVB_MARKETPLACES, MVB_ROLES, MvbCity, MvbDestination, MvbOrderLine, MVB_TRIP_STATUSES, MvbBox, MvbBoxEvent, MvbClient, MvbOrder, MvbPayment,
@@ -1925,8 +1926,6 @@ def pallet_scan(pallet_id):
                    assigned=assigned)
 
 
-MVB_PALLET_PRICE_KEY = "mvb_pallet_price"
-MVB_PALLET_PRICE_DEFAULT = 500.0
 MVB_PALLET_MIN_KEY = "mvb_pallet_min_boxes"
 MVB_PALLET_MIN_DEFAULT = 10
 MVB_PALLET_MAX_KEY = "mvb_pallet_max_boxes"
@@ -1943,7 +1942,7 @@ def _pallet_setting(key, default):
 
 def _pallet_price():
     """Цена палетирования одной паллеты (настраивается в «Прайсе»)."""
-    return _pallet_setting(MVB_PALLET_PRICE_KEY, MVB_PALLET_PRICE_DEFAULT)
+    return _pallet_setting(PALLET_PRICE_KEY, PALLET_PRICE)
 
 
 def _orders_on_pallets(pallet_ids):
@@ -1955,9 +1954,9 @@ def _orders_on_pallets(pallet_ids):
 
 def _recalc_pallet_costs(orders):
     """Палетирование заявки: выставляется, только если на паллетах от
-    MVB_PALLET_MIN (10) коробов заявки; цена паллеты × число полных паллет
-    по MVB_PALLET_MAX (20) коробов, остаток — тоже паллета. Меньше 10
-    коробов — палетирование клиенту не выставляется."""
+    MVB_PALLET_MIN (10) коробов заявки. Для каждой ставки считаем число
+    паллет по MVB_PALLET_MAX (20) коробов, округляя вверх. Меньше порога
+    палетирование клиенту не выставляется."""
     db.session.flush()
     price = _pallet_price()
     min_boxes = _pallet_setting(MVB_PALLET_MIN_KEY, MVB_PALLET_MIN_DEFAULT)
@@ -1968,13 +1967,20 @@ def _recalc_pallet_costs(orders):
         if order.client and order.client.is_internal:
             order.pallet_cost = None
             continue
-        count = MvbBox.query.filter(MvbBox.order_id == order.id, MvbBox.pallet_id.isnot(None)).count()
-        if not count:
+        boxes = MvbBox.query.filter(MvbBox.order_id == order.id, MvbBox.pallet_id.isnot(None)).all()
+        if not boxes:
             order.pallet_cost = None
-        elif count < min_boxes:
+        elif len(boxes) < min_boxes:
             order.pallet_cost = 0.0
         else:
-            order.pallet_cost = round(price * math.ceil(count / max_boxes), 2)
+            counts_by_price = {}
+            for box in boxes:
+                line = box.line
+                rate = pallet_price_for(line.marketplace, line.destination, price) if line else price
+                counts_by_price[rate] = counts_by_price.get(rate, 0) + 1
+            order.pallet_cost = round(sum(
+                rate * math.ceil(count / max_boxes) for rate, count in counts_by_price.items()
+            ), 2)
 
 
 @bp.route("/pallets/<int:pallet_id>/remove/<int:box_id>", methods=["POST"])
@@ -3348,7 +3354,7 @@ def prices():
             elif not min_boxes or not max_boxes or min_boxes < 1 or max_boxes < min_boxes:
                 flash("Укажите порог и максимум коробов на паллете (максимум не меньше порога)", "danger")
             else:
-                for key, val in ((MVB_PALLET_PRICE_KEY, value), (MVB_PALLET_MIN_KEY, min_boxes), (MVB_PALLET_MAX_KEY, max_boxes)):
+                for key, val in ((PALLET_PRICE_KEY, value), (MVB_PALLET_MIN_KEY, min_boxes), (MVB_PALLET_MAX_KEY, max_boxes)):
                     setting = db.session.get(AppSetting, key) or AppSetting(key=key)
                     setting.value = f"{val:g}"
                     db.session.add(setting)
@@ -3405,6 +3411,7 @@ def prices():
     return render_template(
         "mvb/prices.html", tiers=tiers, kinds=MVB_PRICE_KINDS, destinations=destinations, cities=cities,
         city_tiers=city_tiers, pallet_price=_pallet_price(),
+        wb_petersburg_pallet_price=WB_PETERSBURG_PALLET_PRICE,
         pallet_min=_pallet_setting(MVB_PALLET_MIN_KEY, MVB_PALLET_MIN_DEFAULT),
         pallet_max=_pallet_setting(MVB_PALLET_MAX_KEY, MVB_PALLET_MAX_DEFAULT), zones=MvbPickupZone.query.order_by(MvbPickupZone.is_active.desc(), MvbPickupZone.price).all(),
     )
