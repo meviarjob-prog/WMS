@@ -259,11 +259,11 @@ class User(UserMixin, db.Model):
         """Раздел не из SECTIONS (например, служебные api/boxes/labels) не
         ограничивается этим механизмом вообще — управляются им только
         разделы верхнего меню."""
-        # Закрытый раздел разработки: проверяем до is_admin, чтобы его не
-        # видели даже администраторы. Доступ получает только специальная
-        # учетная запись с ролью developer, которая не назначается через UI.
+        # Раздел возвратов доступен администратору, разработчику и всем
+        # обычным складским пользователям. Проверяем его до allowed_sections,
+        # чтобы точечное ограничение меню не скрывало рабочий раздел склада.
         if section == "marketplace_returns":
-            return self.is_admin or self.role == "developer"
+            return self.is_admin or self.role in {"developer", "warehouse"}
         if section == "movement" and self.role == "developer":
             return True
         if self.is_admin or section not in SECTION_CODES:

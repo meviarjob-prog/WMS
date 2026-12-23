@@ -59,8 +59,8 @@ def test_admin_bypasses_section_restriction(db, client, admin_user):
     assert client.get("/movement/").status_code == 200
 
 
-def test_marketplace_returns_available_to_admin_and_developer(db, client, admin_user):
-    """Возвраты доступны администратору и закрытой роли разработчика."""
+def test_marketplace_returns_available_to_admin_developer_and_warehouse(db, client, admin_user):
+    """Возвраты доступны администратору, разработчику и складским сотрудникам."""
     _login_as(client, admin_user)
     admin_response = client.get("/marketplace-returns/")
     assert admin_response.status_code == 200
@@ -70,6 +70,21 @@ def test_marketplace_returns_available_to_admin_and_developer(db, client, admin_
     assert developer.has_section_access("marketplace_returns")
     assert developer.has_section_access("movement")
     assert developer.can_view_movements()
+
+    warehouse_user = _make_staff_user()
+    assert warehouse_user.has_section_access("marketplace_returns")
+    _login_as(client, warehouse_user)
+    warehouse_response = client.get("/marketplace-returns/")
+    assert warehouse_response.status_code == 200
+
+
+def test_restricted_warehouse_still_sees_marketplace_returns(db, client):
+    """Доступ к возвратам не пропадает из-за точечного списка разделов."""
+    user = _make_staff_user(allowed_sections="movement")
+    _login_as(client, user)
+
+    response = client.get("/marketplace-returns/")
+    assert response.status_code == 200
 
 
 def test_developer_role_is_not_assignable_from_role_update(db, client_logged_in):
