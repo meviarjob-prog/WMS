@@ -581,7 +581,7 @@ def _mvb_preset_schedule_v1(marketplace, destination):
 
 
 def _mvb_preset_schedule(marketplace, destination):
-    """Актуальный график с изображений от 11.11.2026.
+    """График поставок МВБ по маркетплейсам.
 
     Возвращает соответствие «день отправки → день выгрузки», где 0=пн …
     6=вс. Несколько пунктов из одной группы имеют одинаковый график. Названия
@@ -592,6 +592,7 @@ def _mvb_preset_schedule(marketplace, destination):
     common_long = {0: 3, 1: 5, 2: 5, 3: 0, 4: 0, 5: 2}
     weekday_chain = {0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6}
     ekaterinburg = {0: 1, 1: 1, 2: 1, 3: 4, 4: 4, 5: 4}
+    petersburg = {0: 6, 1: 6, 2: 1, 3: 1}
     northwest = {0: 4, 1: 4, 2: 0, 3: 0}
 
     if marketplace == "ozon":
@@ -600,16 +601,15 @@ def _mvb_preset_schedule(marketplace, destination):
             "пушкино", "домодедово", "петровск", "ватутинк", "жуковск",
         )):
             return common_long
-        if "казан" in name:
+        if "казан" in name or "самар" in name:
             return {0: 3, 1: 5, 2: 0, 3: 0}
         if "ростов" in name:
             return {0: 2, 1: 3, 2: 4}
-        if any(value in name for value in ("колпино", "порошкино")):
-            return {2: 1, 3: 1}
         if any(value in name for value in (
             "санкт-петербург", "спб", "софийск", "бугры", "шушар",
+            "колпино", "порошкино",
         )):
-            return {0: 6, 1: 6}
+            return petersburg
         if "невинномыс" in name:
             return weekday_chain
         if "краснодар" in name:
@@ -625,7 +625,7 @@ def _mvb_preset_schedule(marketplace, destination):
     elif marketplace == "wb":
         if any(value in name for value in (
             "обухов", "радумл", "никольск", "подольск", "домодедово",
-            "коледино", "тула", "истра", "ногинск",
+            "коледино", "тула", "истра", "ногинск", "софино", "софьино",
         )):
             return common_long
         if any(value in name for value in ("рязан", "ярослав", "владимир", "твер")):
@@ -634,14 +634,14 @@ def _mvb_preset_schedule(marketplace, destination):
             return {0: 3, 1: 5, 2: 0, 3: 0}
         if "крыловск" in name:
             return {0: 2, 1: 3, 2: 4}
-        if "тахтамукай" in name:
+        if "тахтамукай" in name or "адыге" in name:
             return {0: 1, 2: 3, 4: 5}
         if "невинномыс" in name:
             return weekday_chain
         if any(value in name for value in ("екатеринбург", "перспектив", "черняхов")):
             return ekaterinburg
-        if "шушар" in name:
-            return {0: 6, 1: 6, 2: 1, 3: 1}
+        if "шушар" in name or "красный бор" in name.replace("-", " "):
+            return petersburg
     elif marketplace == "yandex":
         if "соф" in name:
             return {0: 4, 1: 4}
@@ -653,7 +653,7 @@ def _mvb_preset_schedule(marketplace, destination):
 
 
 def _seed_mvb_default_schedules():
-    """Ставит v3 графиков, принудительно применяя новую предустановку.
+    """Ставит v4 графиков, принудительно применяя новую предустановку.
 
     Для направлений из нового файла заменяем в том числе ручные настройки.
     Неизвестные направления оставляем для ручного выбора. Если направление
@@ -662,10 +662,11 @@ def _seed_mvb_default_schedules():
     from .models import AppSetting, MvbDestination
 
     # Новая версия ключа нужна, чтобы обновление выполнилось и на сервере, где
-    # предыдущая предустановка v2 уже успела примениться.
-    key = "mvb_default_delivery_schedules_v3"
+    # предыдущая предустановка v3 уже успела примениться.
+    key = "mvb_default_delivery_schedules_v4"
     if db.session.get(AppSetting, key) is not None:
         return
+    migrate_v1 = db.session.get(AppSetting, "mvb_default_delivery_schedules_v3") is None
     changed = 0
     for destination in MvbDestination.query.all():
         schedule = _mvb_preset_schedule(destination.marketplace, destination.value)
@@ -683,7 +684,7 @@ def _seed_mvb_default_schedules():
         else:
             # Направление исчезло из нового файла: убираем только прежнюю
             # автоматическую настройку, ручную не трогаем.
-            if current and old_schedule and current == old_json:
+            if migrate_v1 and current and old_schedule and current == old_json:
                 destination.schedule_json = None
                 changed += 1
     db.session.add(AppSetting(key=key, value="1"))

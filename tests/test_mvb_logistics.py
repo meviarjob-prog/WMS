@@ -1502,6 +1502,12 @@ def test_fulfillment_as_destination_for_orders_pallets_and_trips(db, client):
     assert [s.label() for s in trip.stops] == ["Фулфилмент · Север"]
 
 
+def _first_slot(marketplace, city):
+    from wms.blueprints.mvb import _nearest_delivery_dates
+
+    return _nearest_delivery_dates(MvbDestination.find(marketplace, city), 1)[0].isoformat()
+
+
 def test_cities_with_prices_and_destinations(db, client):
     """Справочник городов в прайсе: у города свой прайс отправки на СЦ —
     одинаковый для WB, Ozon и ФФ этого города. Пункты назначения: WB / Ozon /
@@ -1522,6 +1528,7 @@ def test_cities_with_prices_and_destinations(db, client):
     assert sorted(d.label() for d in MvbDestination.active()) == [
         "OZON Казань", "WB Казань", "WB Коледино", "ФФ ФФ Север (Москва)",
     ]
+    assert MvbDestination.find("ozon", "Казань").schedule_json == '{"0": 3, "1": 5, "2": 0, "3": 0}'
     kazan = MvbCity.find("казань")
     client.post("/mvb/prices", data={"kind": "pickup", "min_boxes": "1", "price_per_box": "50"})
     client.post("/mvb/prices", data={"kind": "sc", "min_boxes": "1", "price_per_box": "100"})
@@ -1538,12 +1545,13 @@ def test_cities_with_prices_and_destinations(db, client):
     import json as _json
     dests = _json.loads(form.split("const DESTS = ", 1)[1].split(";", 1)[0])
     assert {"mp": "ff", "city": "Москва", "value": "ФФ Север"} in dests
+    slots = [_first_slot("wb", "Коледино"), _first_slot("ozon", "Казань")]
     # Ozon Коледино в списке нет — нельзя
     html = client.post("/mvb/orders/new", data=_multi_order_form(
-        line_marketplace=["wb", "ozon"], line_destination=["Коледино", "Коледино"])).get_data(as_text=True)
+        line_slot=slots, line_marketplace=["wb", "ozon"], line_destination=["Коледино", "Коледино"])).get_data(as_text=True)
     assert "нет в списке пунктов назначения" in html and MvbOrder.query.count() == 0
     client.post("/mvb/orders/new", data=_multi_order_form(
-        line_marketplace=["ozon", "ff"], line_destination=["казань", "ФФ Север"]))
+        line_slot=slots[::-1], line_marketplace=["ozon", "ff"], line_destination=["казань", "ФФ Север"]))
     order = MvbOrder.query.one()
     assert [l.short_label() for l in order.lines] == ["OZON Казань", "ФФ ФФ Север"]
     client.post(f"/mvb/orders/{order.id}/confirm")
@@ -1622,8 +1630,9 @@ def test_sc_addresses_route_and_driver_sees_only_address_and_count(db, client):
         "action": "dest_add", "marketplace": "wb", "city": "Коледино", "address": "Подольск, Коледино, ул. Троицкая 20",
     })
     assert MvbDestination.find("wb", "Коледино").address == "Подольск, Коледино, ул. Троицкая 20"
-    a = _received_order(client, _user("c1", "mvb_client", _mvb_client("ИП А")), staff, box_count="2")
-    b = _received_order(client, _user("c2", "mvb_client", _mvb_client("ИП Б")), staff, box_count="1")
+    slot = _first_slot("wb", "Коледино")
+    a = _received_order(client, _user("c1", "mvb_client", _mvb_client("ИП А")), staff, slot_date=slot, box_count="2")
+    b = _received_order(client, _user("c2", "mvb_client", _mvb_client("ИП Б")), staff, slot_date=slot, box_count="1")
     driver = _user("driver", "mvb_driver")
     trip = _trip(client, driver=driver)
     client.post("/mvb/pallets", data={"count": "1"})
@@ -2436,11 +2445,31 @@ def test_delivery_schedule_presets_from_reference_images(db):
     assert unknown.schedule_json == '{"6": 6}'  # направления вне файла остаются ручными
 
 
+def test_delivery_schedule_upgrade_from_v3_runs_once(db):
+    from wms import _seed_mvb_default_schedules
+    from wms.models import AppSetting
+
+    dest = MvbDestination(marketplace="ozon", city="Колпино РФЦ", schedule_json='{"2": 1, "3": 1}')
+    db.session.add_all([dest, AppSetting(key="mvb_default_delivery_schedules_v3", value="1")])
+    db.session.commit()
+    _seed_mvb_default_schedules()
+    assert dest.schedule_json == '{"0": 6, "1": 6, "2": 1, "3": 1}'
+    dest.schedule_json = '{"1": 5}'
+    db.session.commit()
+    _seed_mvb_default_schedules()
+    assert dest.schedule_json == '{"1": 5}'
+
+
 @pytest.mark.parametrize(("marketplace", "destination", "expected"), [
     ("ozon", "Ватутинки РФЦ", {0: 3, 1: 5, 2: 5, 3: 0, 4: 0, 5: 2}),
     ("ozon", "Казань РФЦ", {0: 3, 1: 5, 2: 0, 3: 0}),
-    ("ozon", "СПБ Софийская", {0: 6, 1: 6}),
-    ("ozon", "Колпино РФЦ", {2: 1, 3: 1}),
+    ("ozon", "Самара РФЦ", {0: 3, 1: 5, 2: 0, 3: 0}),
+    ("ozon", "СПБ Софийская", {0: 6, 1: 6, 2: 1, 3: 1}),
+    ("ozon", "Колпино РФЦ", {0: 6, 1: 6, 2: 1, 3: 1}),
+    ("ozon", "Порошкино РФЦ", {0: 6, 1: 6, 2: 1, 3: 1}),
+    ("wb", "Софьино СЦ", {0: 3, 1: 5, 2: 5, 3: 0, 4: 0, 5: 2}),
+    ("wb", "Адыгея СЦ", {0: 1, 2: 3, 4: 5}),
+    ("wb", "Красный Бор", {0: 6, 1: 6, 2: 1, 3: 1}),
     ("ozon", "Краснодар 2 РФЦ", {0: 1, 2: 3, 4: 5}),
     ("ozon", "Екатеринбург РФЦ Новый", {0: 1, 1: 1, 2: 1, 3: 4, 4: 4, 5: 4}),
     ("ozon", "Воронеж 2 РФЦ", {0: 2, 1: 4, 3: 6, 4: 6, 5: 1}),
@@ -2456,7 +2485,7 @@ def test_delivery_schedule_presets_from_reference_images(db):
     ("yandex", "Софино", {0: 4, 1: 4}),
     ("lamoda", "Софино Быково", {0: 4, 1: 4}),
 ])
-def test_delivery_schedule_v2_matches_reference_images(marketplace, destination, expected):
+def test_delivery_schedule_matches_reference_images(marketplace, destination, expected):
     from wms import _mvb_preset_schedule
 
     assert _mvb_preset_schedule(marketplace, destination) == expected

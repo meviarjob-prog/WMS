@@ -23,6 +23,7 @@ from flask import (
 from flask_login import current_user, login_user, logout_user
 from sqlalchemy.orm import selectinload
 
+from .. import _mvb_preset_schedule
 from ..extensions import db
 from ..models import (
     MVB_BOX_STATUS_LABELS, MVB_BOX_STATUS_ORDER, MVB_BOX_STATUSES, MVB_DELIVERY_METHODS,
@@ -3443,6 +3444,9 @@ def _prices_destination_action(action):
         if error:
             flash(error, "danger")
         else:
+            schedule = _mvb_preset_schedule(dest.marketplace, dest.value)
+            if schedule:
+                dest.schedule_json = json.dumps(schedule, ensure_ascii=False)
             db.session.add(dest)
             db.session.commit()
             flash(f"Добавлено: {dest.label()}", "success")
