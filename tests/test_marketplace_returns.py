@@ -118,16 +118,17 @@ def test_loaded_return_stays_active_when_marketplace_stops_returning_it(db):
 @patch("wms.utils.wb_api.wb_request")
 def test_wb_api_keeps_only_returns_already_at_pickup_point(mock_request):
     mock_request.return_value = {
-        "count": 4,
+        "count": 5,
         "report": [
             {"returnStatus": "В пути в ПВЗ", "stickerId": "1"},
             {"returnStatus": "Готов к выдаче в ПВЗ", "stickerId": "2"},
             {"returnStatus": "На хранении в ПВЗ", "stickerId": "3"},
             {"returnStatus": "Ожидает получения", "stickerId": "4"},
+            {"returnStatus": "Получен продавцом", "stickerId": "5"},
         ],
     }
     rows = fetch_wb_returns_at_pickup_points("token", "2026-01-01", "2026-12-31")
-    assert [row["stickerId"] for row in rows] == ["2", "3", "4"]
+    assert [row["stickerId"] for row in rows] == ["5"]
 
 
 @patch("wms.utils.ozon_api.ozon_request")
@@ -136,7 +137,8 @@ def test_ozon_api_requests_only_returns_arrived_at_return_place(mock_request):
     rows = fetch_returns_at_pickup_points("client", "key")
     assert rows == [{"id": "100"}]
     payload = mock_request.call_args.args[3]
-    assert payload["filter"]["visual_status_name"] == "ArrivedAtReturnPlace"
+    assert payload["filter"]["visual_status_name"] == "ReceivedBySeller"
+    assert "visual_status_change_moment" in payload["filter"]
 
 
 def test_ozon_uses_return_label_barcode_for_tsd_scan(app):
@@ -145,7 +147,7 @@ def test_ozon_uses_return_label_barcode_for_tsd_scan(app):
         "order_number": "OZ-100",
         "return_label_barcodes": ["OZON-RETURN-STICKER-1"],
         "product": {"barcode": "4601234567890", "name": "Товар Ozon"},
-        "visual_status": {"status_id": "ArrivedAtReturnPlace"},
+        "visual_status": {"status_id": "ReceivedBySeller"},
     }
 
     with app.app_context():

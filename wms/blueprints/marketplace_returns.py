@@ -238,6 +238,18 @@ def _find_nomenclature(barcode, offer_id="", product_name="", size=""):
 
 def _wb_normalized(row):
     barcode = _str(row.get("sku"))
+    status_name = _str(row.get("returnStatus"))
+    status_normalized = status_name.casefold().replace("ё", "е")
+    received = (
+        status_normalized.startswith("получен")
+        or status_normalized.startswith("получено")
+        or "получен продавцом" in status_normalized
+        or "получено продавцом" in status_normalized
+        or "товар получен" in status_normalized
+        or "возврат получен" in status_normalized
+        or "возвращен продавцу" in status_normalized
+        or "передан продавцу" in status_normalized
+    )
     external_id = _stable_id(
         "wb", row, [row.get("orderId"), barcode, row.get("readyToReturnDt"), row.get("stickerId")]
     )
@@ -255,8 +267,8 @@ def _wb_normalized(row):
         "quantity": 1,
         "reason": _str(row.get("returnReason")),
         "return_type": _str(row.get("returnType")),
-        "status_code": "active",
-        "status_name": _str(row.get("returnStatus")),
+        "status_code": "received" if received else "active",
+        "status_name": status_name,
         "pickup_point": _str(row.get("dstOfficeAddress")),
         "available_at": _dt(row.get("readyToReturnDt")),
         "expires_at": _dt(row.get("expiredDt")),
@@ -373,6 +385,28 @@ def _upsert_rows(marketplace, rows, normalizer):
         for key, value in data.items():
             setattr(record, key, value if key == "quantity" else (value or None))
         record.nomenclature = nomenclature
+        # Ozon присылает отдельный финальный статус ReceivedBySeller. Это уже
+        # подтверждённый факт получения возврата продавцом, поэтому сразу
+        # зачисляем его на служебный склад возвратов — ручная кнопка забора из
+        # ПВЗ для таких строк не нужна.
+        if (
+            (marketplace == "ozon" and data.get("status_code") == "ReceivedBySeller")
+            or (marketplace == "wb" and data.get("status_code") == "received")
+        ):
+            warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+            if warehouse is None:
+                ensure_return_warehouses()
+                warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+            if record.picked_up_at is None:
+                record.picked_up_at = now
+                record.current_warehouse = warehouse
+                db.session.add(MarketplaceReturnMovement(
+                    marketplace_return=record,
+                    operation="pickup",
+                    to_warehouse=warehouse,
+                    nomenclature=record.nomenclature,
+                    quantity=record.quantity,
+                ))
         record.is_active = record.decision is None
         record.last_seen_at = now
         record.raw_payload = json.dumps(source, ensure_ascii=False, default=str)

@@ -301,9 +301,9 @@ def fetch_postings(client_id, api_key, days_back=30):
 
 
 def fetch_returns_at_pickup_points(client_id, api_key, days_back=180):
-    """Возвраты FBO/FBS, которые уже прибыли в место выдачи продавцу.
+    """Возвраты FBO/FBS, которые Ozon уже отметил как полученные продавцом.
 
-    Ozon называет этот визуальный статус ``ArrivedAtReturnPlace``. Период
+    Ozon называет этот визуальный статус ``ReceivedBySeller``. Период
     оставляем в запросе, чтобы метод не просматривал бесконечную историю,
     а окончательную проверку статуса делаем локально: в разных версиях
     ответа ``visual_status`` бывает строкой либо объектом.
@@ -311,14 +311,13 @@ def fetch_returns_at_pickup_points(client_id, api_key, days_back=180):
     now = datetime.now(timezone.utc)
     body = {
         "filter": {
-            "logistic_return_date": {
+            "visual_status_change_moment": {
                 "time_from": utc_iso(now - timedelta(days=days_back)),
                 "time_to": utc_iso(now + timedelta(days=1)),
             },
-            # Официальный фильтр Ozon: возврат уже прибыл в место выдачи
-            # продавцу. Так "в пути" не попадет в WMS даже при изменении
-            # локализованного названия статуса в ответе.
-            "visual_status_name": "ArrivedAtReturnPlace",
+            # В рабочий список WMS должны попадать только возвраты из вкладки
+            # Ozon «Получены», а не ожидающие забора из ПВЗ.
+            "visual_status_name": "ReceivedBySeller",
         },
         "limit": 500,
         "last_id": 0,

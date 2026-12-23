@@ -181,10 +181,10 @@ def fetch_wb_supply_discrepancies(token, supply_id, **kw):
 
 
 def fetch_wb_returns_at_pickup_points(token, date_from, date_to, **kw):
-    """Активные возвраты, уже находящиеся в ПВЗ и готовые к забору.
+    """Возвраты WB, которые уже получены продавцом.
 
-    Отчёт может содержать и строку ``В пути в ПВЗ``. Она намеренно
-    отбрасывается: в WMS нужны только физически доступные возвраты.
+    Отчёт может содержать строки на разных этапах. В WMS нужны только
+    статусы, подтверждающие фактическое получение возврата продавцом.
     """
     rows = []
     offset = 0
@@ -208,16 +208,22 @@ def fetch_wb_returns_at_pickup_points(token, date_from, date_to, **kw):
         report = data.get("report") or []
         for row in report:
             status = str(row.get("returnStatus") or "").casefold().replace("ё", "е")
-            # WB не публикует отдельный машинный enum; используем локализованный
-            # статус отчёта. Формулировки менялись, поэтому принимаем и явные
-            # статусы готовности, но всегда исключаем товар, который ещё в пути.
-            arrived = (
-                "пвз" in status
-                or "готов к выдаче" in status
-                or "ожидает получения" in status
-                or "прибыл" in status
+            # WB не публикует отдельный машинный enum для этого состояния;
+            # ориентируемся на текст returnStatus отчёта. «Получен продавцом»,
+            # «возврат получен» и «товар возвращён продавцу» — фактический
+            # результат забора. Статусы ПВЗ/«готов к выдаче» не загружаем.
+            received = (
+                status.startswith("получен")
+                or status.startswith("получено")
+                or "получен продавцом" in status
+                or "получено продавцом" in status
+                or "товар получен" in status
+                or "возврат получен" in status
+                or "возвращен продавцу" in status
+                or "возвращен продавцу" in status
+                or "передан продавцу" in status
             )
-            if arrived and "в пути" not in status:
+            if received:
                 rows.append(row)
         offset += len(report)
         total = int(data.get("count") or 0)
