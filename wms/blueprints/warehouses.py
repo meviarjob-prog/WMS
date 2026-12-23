@@ -1,8 +1,11 @@
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user
+from sqlalchemy import func
 
 from ..extensions import db
-from ..models import Box, Cell, ShipmentPlanLine, UnplacedStock, Warehouse, Zone
+from ..models import (
+    Box, Cell, MarketplaceReturn, ShipmentPlanLine, UnplacedStock, Warehouse, Zone,
+)
 from ..utils.numbering import next_number
 from ..utils.shipment_plan_import import canonical_marketplace_city
 
@@ -102,6 +105,10 @@ def _merge_marketplace_warehouse(primary, duplicate):
         primary.recipient_info = duplicate.recipient_info
     if not primary.fulfillment_1c_name and duplicate.fulfillment_1c_name:
         primary.fulfillment_1c_name = duplicate.fulfillment_1c_name
+    if duplicate.movement_box_limit and (
+        not primary.movement_box_limit or primary.movement_box_limit == 20
+    ):
+        primary.movement_box_limit = duplicate.movement_box_limit
     primary.is_active = primary.is_active or duplicate.is_active
 
     # Агрегаты с уникальностью по складу нельзя переносить простым UPDATE.
@@ -225,13 +232,30 @@ def list_warehouses():
         row[0] for row in db.session.query(ShipmentPlanLine.warehouse_id).distinct()
     }
     warehouses = Warehouse.query.order_by(Warehouse.code).all()
+    return_quantities = dict(
+        db.session.query(
+            MarketplaceReturn.current_warehouse_id,
+            func.coalesce(func.sum(MarketplaceReturn.quantity), 0),
+        )
+        .join(Warehouse, Warehouse.id == MarketplaceReturn.current_warehouse_id)
+        .filter(MarketplaceReturn.current_warehouse_id.isnot(None))
+        .filter(Warehouse.code.in_(("RETURN_PVZ", "RETURN_CHARITY", "RETURN_DISPOSAL")))
+        .group_by(MarketplaceReturn.current_warehouse_id)
+        .all()
+    )
     for wh in warehouses:
         wh.in_current_plan = wh.marketplace is None or wh.id in active_city_warehouse_ids
+        wh.return_quantity = float(return_quantities.get(wh.id, 0) or 0)
+    # Сопоставление с 1С — и для складов-городов маркетплейсов, и для
+    # собственных складов (см. чат: для перемещений между собственными
+    # складами в 1С должен подтягиваться нужный склад). Собственные — первыми.
     fulfillment_warehouses = [wh for wh in warehouses if wh.marketplace is not None]
+    own_mapping_warehouses = [wh for wh in warehouses if wh.marketplace is None and wh.is_active]
     return render_template(
         "warehouses/list.html",
         warehouses=warehouses,
         fulfillment_warehouses=fulfillment_warehouses,
+        own_mapping_warehouses=own_mapping_warehouses,
     )
 
 
@@ -336,8 +360,73 @@ def update_fulfillment_1c_name(warehouse_id):
     db.session.commit()
     if wh.fulfillment_1c_name:
         flash(f"Склад 1С для «{wh.name}» обновлен: «{wh.fulfillment_1c_name}»", "success")
+    elif wh.marketplace is None:
+        flash(f"Склад 1С для «{wh.name}» очищен — в 1С уйдет название склада из WMS", "success")
     else:
         flash(f"Склад 1С для «{wh.name}» очищен — будет использован общий запасной склад", "success")
+    return redirect(url_for("warehouses.list_warehouses"))
+
+
+@bp.route("/<int:warehouse_id>/movement-box-limit", methods=["POST"])
+def update_movement_box_limit(warehouse_id):
+    """Лимит коробов задается отдельно для каждого склада маркетплейса."""
+    if not current_user.is_admin:
+        flash("Настраивать лимит коробов может только администратор", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    wh = Warehouse.query.get_or_404(warehouse_id)
+    if not wh.marketplace:
+        flash("Лимит коробов применяется только к складам маркетплейсов", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    raw_value = request.form.get("movement_box_limit", "").strip()
+    try:
+        limit = int(raw_value)
+    except (TypeError, ValueError):
+        limit = 0
+    if not 1 <= limit <= 1000:
+        flash("Максимальное количество коробов должно быть от 1 до 1000", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    wh.movement_box_limit = limit
+    db.session.commit()
+    flash(f"Для «{wh.marketplace_label()} · {wh.name}» установлен лимит: {limit} коробов", "success")
+    return redirect(url_for("warehouses.list_warehouses"))
+
+
+@bp.route("/movement-box-limit/bulk", methods=["POST"])
+def bulk_update_movement_box_limit():
+    """Устанавливает единый лимит для отмеченных складов маркетплейсов."""
+    if not current_user.is_admin:
+        flash("Настраивать лимит коробов может только администратор", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    raw_value = request.form.get("movement_box_limit", "").strip()
+    try:
+        limit = int(raw_value)
+    except (TypeError, ValueError):
+        limit = 0
+    if not 1 <= limit <= 1000:
+        flash("Максимальное количество коробов должно быть от 1 до 1000", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    warehouse_ids = []
+    for raw_id in request.form.getlist("warehouse_ids"):
+        try:
+            warehouse_ids.append(int(raw_id))
+        except (TypeError, ValueError):
+            continue
+    warehouses = Warehouse.query.filter(
+        Warehouse.id.in_(warehouse_ids), Warehouse.marketplace.isnot(None)
+    ).all() if warehouse_ids else []
+    if not warehouses:
+        flash("Отметьте хотя бы один склад маркетплейса", "danger")
+        return redirect(url_for("warehouses.list_warehouses"))
+
+    for warehouse in warehouses:
+        warehouse.movement_box_limit = limit
+    db.session.commit()
+    flash(f"Лимит {limit} коробов установлен для складов: {len(warehouses)}", "success")
     return redirect(url_for("warehouses.list_warehouses"))
 
 

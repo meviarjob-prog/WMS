@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Склад недовозов{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <div>
+    <a href="{{ url_for('movement.list_documents') }}">&larr; Перемещения</a>
+    <h3 class="mb-0 mt-2">Склад «Недовозы»</h3>
+  </div>
+  <span class="text-muted small">Итог — текущий остаток: недовоз минус доприёмка и излишек</span>
+</div>
+
+<div class="card p-3">
+  <div class="table-responsive">
+    <table class="table table-sm table-mobile-compact align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Товары</th>
+          <th class="text-end">Недовоз</th>
+          <th class="text-end">Допринято</th>
+          <th class="text-end">Излишек</th>
+          <th class="text-end">Итог</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td>
+            <div class="fw-semibold">{{ row.item.name }}</div>
+            <div class="small text-muted">ШК: {{ row.item.barcode or '—' }}{% if row.item.sku %} · Артикул: {{ row.item.sku }}{% endif %}</div>
+          </td>
+          <td class="text-end text-danger">{{ row.shortage|qty }}</td>
+          <td class="text-end text-success">{{ row.doprinato|qty }}</td>
+          <td class="text-end text-info-emphasis">{{ row.excess|qty }}</td>
+          <td class="text-end fw-bold {{ 'text-danger' if row.total < 0 else '' }}">{{ row.total|qty }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="text-muted">На складе недовозов нет позиций</td></tr>
+      {% endfor %}
+      </tbody>
+      {% if rows %}
+      <tfoot>
+        <tr class="fw-bold border-top">
+          <td>Итого</td>
+          <td class="text-end text-danger">{{ total_shortage|qty }}</td>
+          <td class="text-end text-success">{{ total_doprinato|qty }}</td>
+          <td class="text-end text-info-emphasis">{{ total_excess|qty }}</td>
+          <td class="text-end">{{ total_stock|qty }}</td>
+        </tr>
+      </tfoot>
+      {% endif %}
+    </table>
+  </div>
+</div>
+{% endblock %}

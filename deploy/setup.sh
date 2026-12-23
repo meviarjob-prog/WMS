@@ -7,12 +7,12 @@
 # По умолчанию домен вида <IP>.sslip.io — не требует покупки своего домена,
 # sslip.io просто резолвит это имя в IP сервера:
 #
-#   curl -fsSL https://raw.githubusercontent.com/meviarjob-prog/WMS/claude/wms-system-python-t1db0u/deploy/setup.sh | bash -s -- you@example.com
+#   curl -fsSL https://raw.githubusercontent.com/meviarjob-prog/WMS/claude/project-thread-19dtys/deploy/setup.sh | WMS_BRANCH=claude/project-thread-19dtys bash -s -- you@example.com
 #
 # Email необязателен (нужен только для писем от Let's Encrypt об истечении
 # сертификата, сам сертификат он не ограничивает):
 #
-#   curl -fsSL https://raw.githubusercontent.com/meviarjob-prog/WMS/claude/wms-system-python-t1db0u/deploy/setup.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/meviarjob-prog/WMS/claude/project-thread-19dtys/deploy/setup.sh | WMS_BRANCH=claude/project-thread-19dtys bash
 #
 # Если есть свой домен, подключенный к Cloudflare (например, чтобы обойти
 # блокировку IP хостинг-провайдера у некоторых операторов) — задайте
@@ -36,7 +36,9 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/meviarjob-prog/WMS.git"
-BRANCH="claude/wms-system-python-t1db0u"
+# Ветка для установки; для тестового сервера можно задать другую:
+#   curl -fsSL .../setup.sh | WMS_BRANCH=claude/project-thread-19dtys bash
+BRANCH="${WMS_BRANCH:-claude/project-thread-19dtys}"
 APP_DIR="/opt/wms"
 APP_USER="wms"
 SERVICE_NAME="wms"
@@ -192,6 +194,19 @@ else
   echo "    $ENV_FILE уже существует, оставляю как есть."
 fi
 
+# Закрытая учетная запись разработчика не настраивается через интерфейс.
+# Генерируем пароль только один раз и сохраняем его root-only вне репозитория;
+# приложение прочитает его при первом запуске и создаст роль developer.
+if ! grep -q '^WMS_DEVELOPER_PASSWORD=' "$ENV_FILE"; then
+  DEVELOPER_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')"
+  printf '\nWMS_DEVELOPER_USERNAME=developer\nWMS_DEVELOPER_PASSWORD=%s\n' "$DEVELOPER_PASSWORD" >> "$ENV_FILE"
+  printf 'Логин: developer\nПароль: %s\n' "$DEVELOPER_PASSWORD" > /root/wms-developer-credentials.txt
+  chmod 600 /root/wms-developer-credentials.txt
+  echo "    Создан закрытый пользователь developer. Пароль сохранен в /root/wms-developer-credentials.txt"
+else
+  echo "    Пароль developer уже задан в $ENV_FILE, оставляю как есть."
+fi
+
 echo "==> Настраиваю systemd-сервис..."
 cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
@@ -203,7 +218,7 @@ User=$APP_USER
 Group=$APP_USER
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$ENV_FILE
-ExecStart=$APP_DIR/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 --timeout 60 wsgi:app
+ExecStart=$APP_DIR/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 --timeout 120 wsgi:app
 Restart=always
 RestartSec=3
 
@@ -213,6 +228,38 @@ EOF
 
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
+
+echo "==> Настраиваю автоматическое обновление возвратов маркетплейсов..."
+cat > "/etc/systemd/system/${SERVICE_NAME}-returns-sync.service" <<EOF
+[Unit]
+Description=WMS marketplace returns synchronization
+After=network-online.target ${SERVICE_NAME}.service
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+WorkingDirectory=$APP_DIR
+EnvironmentFile=$ENV_FILE
+ExecStart=$APP_DIR/.venv/bin/flask --app wsgi:app marketplace_returns sync
+EOF
+
+cat > "/etc/systemd/system/${SERVICE_NAME}-returns-sync.timer" <<EOF
+[Unit]
+Description=Update Ozon/WB returns in WMS every hour
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now "${SERVICE_NAME}-returns-sync.timer"
 
 echo "==> Настраиваю nginx..."
 cat > "/etc/nginx/sites-available/${SERVICE_NAME}" <<EOF
@@ -227,6 +274,13 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        # Дефолтный nginx proxy_read_timeout — 60с, столько же (раньше) было
+        # у gunicorn --timeout — страницы с живыми запросами к внешним API
+        # (массовая проверка приемки Ozon, см. чат про 504) могли вплотную
+        # подходить к этой границе. Держим запас над таймаутом gunicorn выше.
+        proxy_connect_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_read_timeout 120s;
     }
 }
 EOF

@@ -1,0 +1,715 @@
+"""Возвраты Ozon/WB: загрузка готовых к выдаче в ПВЗ, забор и
+разбраковка через ТСД без зачисления в неразмещенный остаток."""
+
+import hashlib
+import json
+from datetime import date, datetime, timedelta, timezone
+
+import click
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
+from flask_login import current_user
+from sqlalchemy import func, or_
+
+from ..extensions import db
+from ..models import (
+    MarketplaceReturn,
+    MarketplaceReturnMovement,
+    MarketplaceReturnSync,
+    MovementDocument,
+    Nomenclature,
+    OzonArticleMapping,
+    UnplacedStock,
+    Warehouse,
+)
+from ..utils.ozon_api import OzonApiError, fetch_returns_at_pickup_points
+from ..utils.wb_api import WbApiError, fetch_wb_returns_at_pickup_points
+from ..utils.numbering import next_number
+from ..utils.timezone import to_moscow
+from .integration_ozon import get_ozon_credentials
+from .integration_wb import get_wb_token
+
+bp = Blueprint("marketplace_returns", __name__)
+
+RETURN_WAREHOUSES = {
+    "RETURN_PVZ": "Возврат из ПВЗ",
+    "RETURN_CHARITY": "Благотворительность",
+    "RETURN_DISPOSAL": "Утилизация",
+    "SHORTAGES": "Недовозы",
+}
+RETURN_SOURCE_CODES = {"RETURN_SOURCE_OZON", "RETURN_SOURCE_WB"}
+RETURN_SOURCE_WAREHOUSES = {
+    "RETURN_SOURCE_OZON": "Склад Товары в пути Озон",
+    "RETURN_SOURCE_WB": "Товар в пути WB ООО Тор-Фарм",
+}
+# Для возврата, который идентифицирован именно стикером площадки, источник
+# берём из складов, отражающих фактический маршрут возврата. Эти склады
+# отдельны от ручного выбора источника для товара без стикера.
+STICKER_SOURCE_WAREHOUSES = {
+    "STICKER_SOURCE_OZON": "Склад Озон",
+    "STICKER_SOURCE_WB": 'Склад WB ООО "ГОРСАН"',
+}
+
+DECISIONS = {
+    "sale": "Вернуть в продажу",
+    "charity": "Благотворительность",
+    "disposal": "Утилизация",
+}
+
+
+def _return_document_for_route(source, destination, user):
+    """Возвращает сегодняшний черновик обычного перемещения для возвратов.
+
+    Все решения с одинаковыми складами-отправителем и получателем сначала
+    собираются в этот документ. В очередь 1С он попадет только после нажатия
+    «Собрано»/«Завершить сборку» в основном разделе перемещений.
+    """
+    local_now = to_moscow(datetime.utcnow())
+    local_start = datetime.combine(local_now.date(), datetime.min.time())
+    day_start = local_start - timedelta(hours=3)
+    day_end = day_start + timedelta(days=1)
+    document = (
+        MovementDocument.query.filter(
+            MovementDocument.from_warehouse_id == source.id,
+            MovementDocument.to_warehouse_id == destination.id,
+            MovementDocument.status == "draft",
+            MovementDocument.created_at >= day_start,
+            MovementDocument.created_at < day_end,
+        )
+        .order_by(MovementDocument.created_at.desc(), MovementDocument.id.desc())
+        .first()
+    )
+    if document is None:
+        document = MovementDocument(
+            number=next_number("movement"),
+            from_warehouse_id=source.id,
+            to_warehouse_id=destination.id,
+            created_by_id=user.id if user and user.is_authenticated else None,
+        )
+        db.session.add(document)
+        db.session.flush()
+    return document
+
+
+def ensure_return_warehouses():
+    """Создаёт служебные склады один раз, не меняя пользовательские
+    сопоставления с 1С при следующих запусках."""
+    created = False
+    for code, name in RETURN_WAREHOUSES.items():
+        warehouse = Warehouse.query.filter_by(code=code).first()
+        if warehouse is None:
+            db.session.add(Warehouse(code=code, name=name, is_active=True))
+            created = True
+    if created:
+        db.session.commit()
+
+
+def ensure_return_source_warehouses():
+    """Создаёт склады-источники для перемещений после разбора возврата.
+
+    Они отделены от служебных складов процесса возврата, чтобы не менять
+    существующий список складов «Возврат из ПВЗ/Благотворительность/Брак».
+    """
+    created = False
+    for code, name in RETURN_SOURCE_WAREHOUSES.items():
+        warehouse = Warehouse.query.filter_by(code=code).first()
+        if warehouse is None:
+            db.session.add(
+                Warehouse(code=code, name=name, is_active=True, fulfillment_1c_name=name)
+            )
+            created = True
+    if created:
+        db.session.commit()
+
+
+def ensure_sticker_source_warehouses():
+    """Создаёт источники для возвратов, распознанных по стикеру Ozon/WB."""
+    created = False
+    for code, name in STICKER_SOURCE_WAREHOUSES.items():
+        warehouse = Warehouse.query.filter_by(code=code).first()
+        if warehouse is None:
+            warehouse = Warehouse.query.filter_by(name=name).first()
+        if warehouse is None:
+            db.session.add(
+                Warehouse(code=code, name=name, is_active=True, fulfillment_1c_name=name)
+            )
+            created = True
+    if created:
+        db.session.commit()
+
+
+def _warehouse_for_return(code, name, aliases=()):
+    """Находит склад назначения возврата по коду/названию и создаёт его,
+    если в этой базе ещё нет сопоставления с 1С."""
+    warehouse = Warehouse.query.filter_by(code=code).first()
+    if warehouse is None:
+        warehouse = Warehouse.query.filter(Warehouse.name.in_((name, *aliases))).first()
+    if warehouse is None:
+        warehouse = Warehouse(code=code, name=name, is_active=True, fulfillment_1c_name=name)
+        db.session.add(warehouse)
+        db.session.flush()
+    return warehouse
+
+
+def _decision_source(record):
+    ensure_sticker_source_warehouses()
+    if record.marketplace == "wb":
+        return _warehouse_for_return(
+            "STICKER_SOURCE_WB", 'Склад WB ООО "ГОРСАН"',
+            ('Склад WB ООО "ГОРСАНИ"',),
+        )
+    return _warehouse_for_return(
+        "STICKER_SOURCE_OZON", "Склад Озон"
+    )
+
+
+def _decision_destination(decision):
+    if decision == "sale":
+        return _warehouse_for_return("RETURN_MAIN", "Основной склад")
+    if decision == "charity":
+        return _warehouse_for_return("RETURN_CHARITY", "Благотворительность")
+    return _warehouse_for_return("RETURN_DEFECT", "Брак")
+
+
+def _dt(value):
+    if not value:
+        return None
+    text = str(value).strip()
+    for candidate in (text, text.replace("Z", "+00:00")):
+        try:
+            parsed = datetime.fromisoformat(candidate)
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            return parsed
+        except ValueError:
+            pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            pass
+    return None
+
+
+def _str(value):
+    return "" if value is None else str(value).strip()
+
+
+def _stable_id(marketplace, row, parts):
+    for key in ("id", "return_id", "srid", "shkId", "trackingNumber", "stickerId"):
+        if row.get(key) not in (None, ""):
+            return _str(row[key])
+    raw = "|".join(_str(v) for v in parts)
+    return hashlib.sha256(f"{marketplace}|{raw}".encode("utf-8")).hexdigest()[:40]
+
+
+def _find_nomenclature(barcode, offer_id="", product_name="", size=""):
+    # Штрихкод маркетплейса может отличаться от внутреннего. Сначала ищем
+    # локальную карточку по названию и размеру.
+    product_name = _str(product_name)
+    size = _str(size)
+    if product_name and size:
+        item = Nomenclature.query.filter_by(name=product_name, size=size).first()
+        if item is not None:
+            return item
+    if product_name:
+        item = Nomenclature.query.filter_by(name=product_name).first()
+        if item is not None:
+            return item
+    # Сначала используем загруженный каталог Ozon: его артикул не обязан
+    # совпадать с внутренним SKU WMS, но однозначно ведёт к нашему ШК.
+    if offer_id:
+        mapping = OzonArticleMapping.query.filter_by(article=offer_id).first()
+        if mapping is None:
+            mapping = OzonArticleMapping.query.filter(
+                func.lower(OzonArticleMapping.article) == offer_id.casefold()
+            ).first()
+        if mapping is not None:
+            item = Nomenclature.find_by_barcode(mapping.barcode)
+            if item is not None:
+                return item
+
+    # Если каталога нет, пробуем SKU WMS. Он надёжнее штрихкода возвратного
+    # ярлыка, который может быть внутренним кодом площадки.
+    item = Nomenclature.query.filter_by(sku=offer_id).first() if offer_id else None
+    if item is None:
+        item = Nomenclature.find_by_barcode(barcode)
+    return item
+
+
+def _wb_normalized(row):
+    barcode = _str(row.get("sku"))
+    external_id = _stable_id(
+        "wb", row, [row.get("orderId"), barcode, row.get("readyToReturnDt"), row.get("stickerId")]
+    )
+    return {
+        "external_id": external_id,
+        "sticker_code": _str(row.get("stickerId") or row.get("trackingNumber") or row.get("shkId")),
+        "tracking_number": _str(row.get("trackingNumber")),
+        "order_number": _str(row.get("orderId")),
+        "posting_number": _str(row.get("srid")),
+        "product_name": _str(row.get("subjectName")),
+        "offer_id": "",
+        "marketplace_product_id": _str(row.get("nmId")),
+        "product_barcode": barcode,
+        "size": _str(row.get("techSize")),
+        "quantity": 1,
+        "reason": _str(row.get("returnReason")),
+        "return_type": _str(row.get("returnType")),
+        "status_code": "active",
+        "status_name": _str(row.get("returnStatus")),
+        "pickup_point": _str(row.get("dstOfficeAddress")),
+        "available_at": _dt(row.get("readyToReturnDt")),
+        "expires_at": _dt(row.get("expiredDt")),
+        "source_updated_at": _dt(row.get("completedDt") or row.get("readyToReturnDt")),
+        "nomenclature": _find_nomenclature(
+            barcode, product_name=_str(row.get("subjectName")), size=_str(row.get("techSize"))
+        ),
+    }
+
+
+def _ozon_visual_status(row):
+    visual = row.get("visual_status") or {}
+    if isinstance(visual, dict):
+        return (
+            _str(visual.get("status_id") or visual.get("id") or visual.get("code")),
+            _str(visual.get("display_name") or visual.get("name") or visual.get("status_name")),
+        )
+    return _str(visual), _str(visual)
+
+
+def _ozon_normalized(row):
+    product = row.get("product") or {}
+    exemplars = row.get("exemplars") or []
+    exemplar = exemplars[0] if exemplars else {}
+    return_label = row.get("return_label") or row.get("returnLabel") or {}
+    if not isinstance(return_label, dict):
+        return_label = {}
+    return_label_barcodes = (
+        row.get("return_label_barcodes")
+        or row.get("returnLabelBarcodes")
+        or row.get("return_barcodes")
+        or []
+    )
+    if isinstance(return_label_barcodes, str):
+        return_label_barcodes = [return_label_barcodes]
+    return_sticker = _str(
+        row.get("return_label_barcode")
+        or row.get("returnLabelBarcode")
+        or row.get("return_barcode")
+        or row.get("return_sticker")
+        or row.get("returnSticker")
+        or return_label.get("barcode")
+        or return_label.get("sticker")
+        or return_label.get("id")
+        or (return_label_barcodes[0] if return_label_barcodes else None)
+        or row.get("sticker_id")
+        or row.get("sticker")
+        or row.get("return_number")
+        or exemplar.get("barcode")
+        or exemplar.get("id")
+        or row.get("tracking_number")
+    )
+    barcode = _str(
+        product.get("barcode") or row.get("product_barcode") or exemplar.get("product_barcode")
+        or product.get("sku") or row.get("sku")
+    )
+    offer_id = _str(product.get("offer_id") or row.get("offer_id"))
+    status_code, status_name = _ozon_visual_status(row)
+    external_id = _stable_id(
+        "ozon", row, [row.get("order_number"), row.get("posting_number"), offer_id, barcode]
+    )
+    place = row.get("place") or row.get("target_place") or {}
+    location = " · ".join(filter(None, [_str(place.get("name")), _str(place.get("address"))]))
+    sticker = return_sticker or external_id
+    return {
+        "external_id": external_id,
+        "sticker_code": sticker,
+        "tracking_number": _str(row.get("tracking_number")),
+        "order_number": _str(row.get("order_number") or row.get("order_id")),
+        "posting_number": _str(row.get("posting_number")),
+        "product_name": _str(product.get("name") or row.get("product_name")),
+        "offer_id": offer_id,
+        "marketplace_product_id": _str(product.get("sku") or row.get("sku")),
+        "product_barcode": barcode,
+        "size": _str(product.get("size") or row.get("size")),
+        "quantity": float(row.get("quantity") or product.get("quantity") or 1),
+        "reason": _str(row.get("return_reason_name") or row.get("return_reason")),
+        "return_type": _str(row.get("type") or row.get("schema")),
+        "status_code": status_code,
+        "status_name": status_name,
+        "pickup_point": location,
+        "available_at": _dt(
+            row.get("logistic_return_date") or row.get("visual_status_change_moment")
+            or row.get("created_at")
+        ),
+        "expires_at": _dt(row.get("expiration_date") or row.get("giveout_expiration_date")),
+        "source_updated_at": _dt(row.get("visual_status_change_moment") or row.get("updated_at")),
+        "nomenclature": _find_nomenclature(
+            barcode, offer_id,
+            product_name=_str(product.get("name") or row.get("product_name")),
+            size=_str(product.get("size") or row.get("size")),
+        ),
+    }
+
+
+def _upsert_rows(marketplace, rows, normalizer):
+    now = datetime.utcnow()
+    created = updated = 0
+    seen = set()
+    for source in rows:
+        data = normalizer(source)
+        external_id = data.pop("external_id")
+        seen.add(external_id)
+        record = MarketplaceReturn.query.filter_by(
+            marketplace=marketplace, external_id=external_id
+        ).first()
+        if record is None:
+            record = MarketplaceReturn(marketplace=marketplace, external_id=external_id)
+            db.session.add(record)
+            created += 1
+        else:
+            updated += 1
+        nomenclature = data.pop("nomenclature", None)
+        for key, value in data.items():
+            setattr(record, key, value if key == "quantity" else (value or None))
+        record.nomenclature = nomenclature
+        record.is_active = record.decision is None
+        record.last_seen_at = now
+        record.raw_payload = json.dumps(source, ensure_ascii=False, default=str)
+
+    # Не убираем загруженные возвраты из списка только потому, что площадка
+    # изменила статус или временно перестала возвращать строку в API. Возврат
+    # снимается с актуального списка только фактическим сканированием и
+    # принятым решением в ТСД.
+    db.session.flush()
+    return created, updated
+
+
+def _sync_one(marketplace):
+    log = MarketplaceReturnSync(marketplace=marketplace)
+    db.session.add(log)
+    db.session.commit()
+    try:
+        if marketplace == "wb":
+            token = get_wb_token()
+            if not token:
+                raise WbApiError("токен WB API не настроен")
+            today = date.today()
+            rows = fetch_wb_returns_at_pickup_points(
+                token, (today - timedelta(days=365)).isoformat(), (today + timedelta(days=1)).isoformat()
+            )
+            created, updated = _upsert_rows("wb", rows, _wb_normalized)
+        elif marketplace == "ozon":
+            client_id, api_key = get_ozon_credentials()
+            if not client_id or not api_key:
+                raise OzonApiError("Client-Id или Api-Key Ozon не настроены")
+            rows = fetch_returns_at_pickup_points(client_id, api_key)
+            created, updated = _upsert_rows("ozon", rows, _ozon_normalized)
+        else:
+            raise ValueError(f"Неизвестный маркетплейс: {marketplace}")
+        log.received_count = len(rows)
+        log.created_count = created
+        log.updated_count = updated
+        log.finished_at = datetime.utcnow()
+        db.session.commit()
+        return {"ok": True, "marketplace": marketplace, "received": len(rows), "created": created}
+    except Exception as exc:
+        db.session.rollback()
+        log = db.session.get(MarketplaceReturnSync, log.id)
+        log.error = str(exc)[:2000]
+        log.finished_at = datetime.utcnow()
+        db.session.commit()
+        return {"ok": False, "marketplace": marketplace, "error": str(exc)}
+
+
+def sync_marketplace_returns():
+    ensure_return_warehouses()
+    return [_sync_one("wb"), _sync_one("ozon")]
+
+
+@bp.cli.command("sync")
+def sync_command():
+    """Загрузить возвраты WB/Ozon (для systemd timer/cron)."""
+    results = sync_marketplace_returns()
+    for result in results:
+        click.echo(json.dumps(result, ensure_ascii=False))
+    if not all(item["ok"] for item in results):
+        raise click.ClickException("Одна или несколько площадок не обновились")
+
+
+@bp.route("/")
+def index():
+    state = request.args.get("state", "active")
+    marketplace = request.args.get("marketplace", "")
+    q = request.args.get("q", "").strip()
+    query = MarketplaceReturn.query
+    if state == "active":
+        query = query.filter(MarketplaceReturn.is_active.is_(True))
+    elif state == "archive":
+        query = query.filter(MarketplaceReturn.is_active.is_(False))
+    if marketplace in ("wb", "ozon"):
+        query = query.filter_by(marketplace=marketplace)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            MarketplaceReturn.sticker_code.ilike(like),
+            MarketplaceReturn.tracking_number.ilike(like),
+            MarketplaceReturn.order_number.ilike(like),
+            MarketplaceReturn.product_name.ilike(like),
+            MarketplaceReturn.offer_id.ilike(like),
+            MarketplaceReturn.product_barcode.ilike(like),
+        ))
+    rows = query.order_by(MarketplaceReturn.expires_at.asc(), MarketplaceReturn.id.desc()).limit(1000).all()
+    stock_rows = (
+        MarketplaceReturn.query.join(Warehouse, MarketplaceReturn.current_warehouse_id == Warehouse.id)
+        .filter(Warehouse.code == "RETURN_PVZ", MarketplaceReturn.decision.is_(None))
+        .order_by(MarketplaceReturn.updated_at.desc(), MarketplaceReturn.id.desc())
+        .limit(1000).all()
+    )
+    syncs = {}
+    for name in ("wb", "ozon"):
+        syncs[name] = MarketplaceReturnSync.query.filter_by(marketplace=name).order_by(
+            MarketplaceReturnSync.id.desc()
+        ).first()
+    return render_template(
+        "marketplace_returns/index.html", rows=rows, state=state,
+        selected_marketplace=marketplace, q=q, syncs=syncs, stock_rows=stock_rows,
+    )
+
+
+@bp.route("/warehouse/<int:warehouse_id>")
+def warehouse_stock(warehouse_id):
+    """Полный список возвратов, числящихся на выбранном служебном складе."""
+    warehouse = Warehouse.query.get_or_404(warehouse_id)
+    if warehouse.code not in set(RETURN_WAREHOUSES):
+        abort(404)
+    rows = (
+        MarketplaceReturn.query.filter_by(current_warehouse_id=warehouse.id)
+        .order_by(MarketplaceReturn.updated_at.desc(), MarketplaceReturn.id.desc())
+        .all()
+    )
+    return render_template(
+        "marketplace_returns/warehouse_stock.html",
+        warehouse=warehouse,
+        rows=rows,
+    )
+
+
+@bp.route("/sync", methods=["POST"])
+def manual_sync():
+    if not (current_user.is_admin or current_user.role == "developer"):
+        abort(403)
+    results = sync_marketplace_returns()
+    for result in results:
+        if result["ok"]:
+            flash(
+                f"{result['marketplace'].upper()}: получено {result['received']}, новых {result['created']}",
+                "success",
+            )
+        else:
+            flash(f"{result['marketplace'].upper()}: {result['error']}", "danger")
+    return redirect(url_for("marketplace_returns.index"))
+
+
+@bp.route("/<int:return_id>/pickup", methods=["POST"])
+def pickup(return_id):
+    record = MarketplaceReturn.query.get_or_404(return_id)
+    if not record.is_active:
+        flash("Возврат больше не числится в ПВЗ и недоступен для забора", "danger")
+        return redirect(url_for("marketplace_returns.index"))
+    if record.picked_up_at is not None:
+        flash("Возврат уже отмечен как забранный", "warning")
+        return redirect(url_for("marketplace_returns.index"))
+    warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+    if warehouse is None:
+        ensure_return_warehouses()
+        warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+    record.picked_up_at = datetime.utcnow()
+    record.picked_up_by_id = current_user.id
+    record.current_warehouse_id = warehouse.id
+    db.session.add(MarketplaceReturnMovement(
+        marketplace_return=record,
+        operation="pickup",
+        to_warehouse=warehouse,
+        nomenclature=record.nomenclature,
+        quantity=record.quantity,
+        performed_by=current_user,
+    ))
+    db.session.commit()
+    flash("Возврат принят на склад «Возврат из ПВЗ»", "success")
+    return redirect(url_for("marketplace_returns.index"))
+
+
+def _find_by_scan(code, unidentified=False):
+    query = MarketplaceReturn.query.filter(
+        MarketplaceReturn.is_active.is_(True),
+        MarketplaceReturn.decision.is_(None),
+        or_(
+            MarketplaceReturn.sticker_code == code,
+            MarketplaceReturn.tracking_number == code,
+            MarketplaceReturn.external_id == code,
+            MarketplaceReturn.posting_number == code,
+            MarketplaceReturn.product_barcode == code,
+            MarketplaceReturn.offer_id == code,
+            MarketplaceReturn.marketplace_product_id == code,
+        ),
+    )
+    if unidentified:
+        query = query.filter(
+            or_(MarketplaceReturn.sticker_code.is_(None), MarketplaceReturn.sticker_code == "")
+        )
+    else:
+        # Основной сканер работает только со стикером возврата. Товар без
+        # стикера обрабатывается отдельным блоком ниже, где источник
+        # перемещения выбирается вручную.
+        query = query.filter(
+            MarketplaceReturn.sticker_code.isnot(None), MarketplaceReturn.sticker_code != ""
+        )
+    return query.order_by(MarketplaceReturn.id.desc()).first()
+
+
+@bp.route("/scan", methods=["GET", "POST"])
+def scan():
+    record = None
+    processed_record = None
+    selected_source_id = request.args.get("source_warehouse_id", type=int)
+    mode = request.args.get("mode", "sticker")
+    if mode not in ("sticker", "unidentified"):
+        mode = "sticker"
+    code = request.args.get("barcode", "").strip()
+    if request.method == "POST":
+        code = request.form.get("barcode", "").strip()
+        mode = request.form.get("mode", mode)
+        selected_source_id = request.form.get("source_warehouse_id", type=int)
+        record = _find_by_scan(code, unidentified=mode == "unidentified")
+        if record is None:
+            processed_query = MarketplaceReturn.query.filter(
+                MarketplaceReturn.decision.isnot(None),
+                or_(
+                    MarketplaceReturn.sticker_code == code,
+                    MarketplaceReturn.tracking_number == code,
+                    MarketplaceReturn.external_id == code,
+                    MarketplaceReturn.posting_number == code,
+                    MarketplaceReturn.product_barcode == code,
+                    MarketplaceReturn.offer_id == code,
+                    MarketplaceReturn.marketplace_product_id == code,
+                ),
+            )
+            if mode == "unidentified":
+                processed_query = processed_query.filter(
+                    or_(MarketplaceReturn.sticker_code.is_(None), MarketplaceReturn.sticker_code == "")
+                )
+            else:
+                processed_query = processed_query.filter(
+                    MarketplaceReturn.sticker_code.isnot(None), MarketplaceReturn.sticker_code != ""
+                )
+            processed_record = processed_query.order_by(MarketplaceReturn.id.desc()).first()
+            if processed_record:
+                flash("Этот возврат уже обработан и повторно недоступен", "warning")
+            else:
+                flash("Возврат с таким стикером не найден в актуальном списке", "danger")
+    ensure_return_source_warehouses()
+    source_warehouses = Warehouse.query.filter(Warehouse.code.in_(tuple(RETURN_SOURCE_CODES))).all()
+    sale_warehouses = Warehouse.query.filter(
+        Warehouse.is_active.is_(True),
+        ~Warehouse.code.in_(tuple(RETURN_WAREHOUSES) + tuple(RETURN_SOURCE_CODES)),
+    ).order_by(Warehouse.name).all()
+    return render_template(
+        "marketplace_returns/scan.html", record=record, code=code,
+        decisions=DECISIONS, sale_warehouses=sale_warehouses,
+        processed_record=processed_record, mode=mode, source_warehouses=source_warehouses,
+        selected_source_id=selected_source_id,
+    )
+
+
+@bp.route("/<int:return_id>/decision", methods=["POST"])
+def decide(return_id):
+    record = MarketplaceReturn.query.get_or_404(return_id)
+    if record.decision:
+        flash("Решение по этому возврату уже принято", "warning")
+        return redirect(url_for("marketplace_returns.scan"))
+    decision = request.form.get("decision", "")
+    if decision not in DECISIONS:
+        abort(400)
+    # Сначала сопоставляем возврат с карточкой WMS. Это нужно сделать до
+    # создания движения «забор»: иначе в историю и последующий документ 1С
+    # попадёт только название маркетплейса.
+    resolved_nomenclature = _find_nomenclature(
+        record.product_barcode, record.offer_id or "", record.product_name, record.size
+    )
+    if resolved_nomenclature is not None:
+        record.nomenclature = resolved_nomenclature
+    # Сканирование является фактом приёма возврата в работу. Поэтому
+    # отдельная кнопка «Забрали из ПВЗ» не обязательна: если запись ещё не
+    # была отмечена вручную, сразу создаём движение на склад возвратов.
+    if record.picked_up_at is None:
+        warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+        if warehouse is None:
+            ensure_return_warehouses()
+            warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+        record.picked_up_at = datetime.utcnow()
+        record.picked_up_by_id = current_user.id
+        record.current_warehouse = warehouse
+        db.session.add(MarketplaceReturnMovement(
+            marketplace_return=record,
+            operation="pickup",
+            to_warehouse=warehouse,
+            nomenclature=record.nomenclature,
+            quantity=record.quantity,
+            performed_by=current_user,
+        ))
+    destination = _decision_destination(decision)
+    if decision == "sale" and request.form.get("sale_warehouse_id"):
+        # Старые ссылки/API-клиенты могут передавать склад явно; новая
+        # форма всегда использует «Основной склад».
+        try:
+            selected = Warehouse.query.filter_by(
+                id=int(request.form["sale_warehouse_id"]), is_active=True
+            ).first()
+        except (TypeError, ValueError):
+            selected = None
+        if selected is not None and selected.code not in RETURN_WAREHOUSES:
+            destination = selected
+    source_mode = request.form.get("source_mode", "sticker")
+    if source_mode == "unidentified":
+        try:
+            selected_source = Warehouse.query.filter_by(
+                id=int(request.form.get("source_warehouse_id", "")), is_active=True
+            ).first()
+        except (TypeError, ValueError):
+            selected_source = None
+        if selected_source is None or selected_source.code not in RETURN_SOURCE_CODES:
+            flash("Для товара без стикера выберите склад-источник", "danger")
+            return redirect(url_for("marketplace_returns.scan", mode="unidentified"))
+        source = selected_source
+    else:
+        source = _decision_source(record)
+    document = _return_document_for_route(source, destination, current_user)
+    record.decision = decision
+    record.decision_comment = request.form.get("comment", "").strip() or None
+    record.decided_at = datetime.utcnow()
+    record.decided_by_id = current_user.id
+    record.current_warehouse = destination
+    record.is_active = False
+    db.session.add(MarketplaceReturnMovement(
+        marketplace_return=record,
+        operation=decision,
+        from_warehouse=source,
+        to_warehouse=destination,
+        document=document,
+        nomenclature=record.nomenclature,
+        quantity=record.quantity,
+        performed_by=current_user,
+    ))
+    # Только решение «вернуть в продажу» делает товар обычным складским
+    # остатком. Служебные склады возвратов/благотворительности/утилизации
+    # намеренно не связаны с UnplacedStock.
+    if decision == "sale" and record.nomenclature_id:
+        UnplacedStock.add(destination.id, record.nomenclature_id, record.quantity)
+    db.session.commit()
+    flash(
+        f"Решение сохранено: {DECISIONS[decision]}. Возврат добавлен в перемещение "
+        f"{document.number}; завершите его в разделе «Перемещения» для отправки в 1С",
+        "success",
+    )
+    return redirect(url_for("marketplace_returns.scan"))

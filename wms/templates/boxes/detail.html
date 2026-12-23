@@ -7,7 +7,7 @@
 <div class="text-muted mb-4">
   Склад: {{ box.warehouse.name if box.warehouse else '—' }}
   {% if box.cell %}
-    · Ячейка: <a href="{{ url_for('warehouses.cell_detail', cell_id=box.cell.id) }}">{{ box.cell.code }}</a>
+    · Ячейка: {% if not current_user.is_fulfillment_only() %}<a href="{{ url_for('warehouses.cell_detail', cell_id=box.cell.id) }}">{{ box.cell.code }}</a>{% else %}{{ box.cell.code }}{% endif %}
   {% elif box.zone %}
     · Ряд: {{ box.zone.code }} (без ячейки)
   {% else %}
@@ -15,6 +15,10 @@
   {% endif %}
   {% if box.last_scanned_at %}
     · Последнее сканирование: {{ (box.last_scanned_at|msk).strftime('%d.%m.%Y %H:%M') }}{% if box.last_scanned_by %} ({{ box.last_scanned_by.display_name() }}){% endif %}
+  {% endif %}
+  {% if receivers %}
+    · {{ 'Принимал' if receivers|length == 1 else 'Принимали' }}:
+    {% for user in receivers %}{{ user.display_name() }}{% if not loop.last %}, {% endif %}{% endfor %}
   {% endif %}
 </div>
 

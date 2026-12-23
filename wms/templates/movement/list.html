@@ -6,6 +6,11 @@
   <h3 class="mb-0">Перемещение товара</h3>
   <div class="d-flex flex-wrap gap-2">
     <a class="btn btn-outline-primary" href="{{ url_for('movement.box_transfer') }}">↔ Из короба в короб</a>
+    <a class="btn btn-outline-warning" href="{{ url_for('movement.shortage_stock') }}">⚠️ Склад недовозов</a>
+    {% if current_user.is_admin %}
+    <a class="btn btn-outline-warning" href="{{ url_for('movement.receive_review') }}">🔎 Проверить приемку (API Ozon/WB)</a>
+    <a class="btn btn-outline-secondary" href="{{ url_for('receipt_audit.index') }}" title="Проверить все непринятые перемещения на Ozon по отчётам о приёмке: провести совпавшие, исправить недостачи">📄 Проверка по отчётам (файлы)</a>
+    {% endif %}
     <form method="get" action="{{ url_for('movement.export_summary') }}"
           class="d-none d-md-flex align-items-center gap-1"
           title="Одна строка на документ (кол-во коробов и кол-во товара) + отдельная страница с отгрузками по дням">
@@ -76,6 +81,31 @@
           </tbody>
         </table>
       </div>
+    {% endif %}
+    {% if route_box and routing_explain|default([]) %}
+      <details class="mt-3">
+        <summary class="small" style="cursor:pointer">Почему так: расчёт по каждому городу плана</summary>
+        <div class="table-responsive">
+        <table class="table table-sm small mb-0">
+          <thead><tr><th>Склад-город</th><th>Товар</th><th class="text-end">План</th><th class="text-end">Выполнено</th><th class="text-end">Едет</th><th class="text-end">В черновиках</th><th class="text-end">Цель</th><th class="text-end">Нужно</th><th>Правило</th></tr></thead>
+          <tbody>
+          {% for r in routing_explain %}
+            <tr{% if r.remaining > 0 %} class="table-success"{% endif %}>
+              <td>{{ r.warehouse.name }}</td>
+              <td>{{ r.nomenclature.name if r.nomenclature else '' }}</td>
+              <td class="text-end">{{ r.planned | round(0) | int }}</td>
+              <td class="text-end">{{ r.fulfilled | round(0) | int }}</td>
+              <td class="text-end">{{ r.in_transit | round(0) | int }}</td>
+              <td class="text-end">{{ r.drafts | round(0) | int }}</td>
+              <td class="text-end">{{ r.target | round(1) }}</td>
+              <td class="text-end"><b>{{ r.remaining | round(1) }}</b></td>
+              <td class="text-muted">{{ r.rule }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        </div>
+      </details>
     {% endif %}
   {% endif %}
 </div>
@@ -170,6 +200,15 @@
       </div>
       <div class="d-flex gap-2">
         {% if current_user.is_admin %}
+        {% if current_user.is_main_admin() %}
+        <select name="new_to_warehouse_id" class="form-select form-select-sm" style="width:auto;max-width:230px" id="newDestSelect"
+                title="Куда переделать выбранные перемещения (например, с ВБ на Озон)">
+          <option value="">Склад назначения…</option>
+          {% for wh in destination_choices %}<option value="{{ wh.id }}">{{ wh.marketplace_label() }} · {{ wh.name }}</option>{% endfor %}
+        </select>
+        <button type="submit" formmethod="post" formaction="{{ url_for('movement.change_destination') }}" class="btn btn-outline-secondary btn-sm" id="changeDestBtn" disabled
+                onclick="var s=document.getElementById('newDestSelect'); return confirm('Сменить склад назначения у выбранных перемещений на «' + s.options[s.selectedIndex].text + '»? Принятые и объединенные документы не изменятся; номер заявки на МП сбросится, если маркетплейс другой. Документы больше лимита выбранного склада будут разделены.');">↪ Сменить склад получатель (<span id="selectedDocsCount4">0</span>)</button>
+        {% endif %}
         <button type="submit" formmethod="post" formaction="{{ url_for('movement.merge_documents') }}" class="btn btn-outline-secondary btn-sm" id="mergeDocsBtn" disabled
                 onclick="return confirm('Объединить выбранные черновики в один документ? Короба переедут в новый документ, старые останутся в истории со статусом «Объединен».');">🔀 Объединить выбранные (<span id="selectedDocsCount3">0</span>)</button>
         {% endif %}
@@ -282,6 +321,9 @@
               <span class="badge badge-status-merged">Объединен</span>
               {% if d.merged_into %}<br><a class="small" href="{{ url_for('movement.detail', doc_id=d.merged_into_id) }}">→ {{ d.merged_into.number }}</a>{% endif %}
             {% else %}
+              {% if d.is_marketplace_return_document() %}
+              <span class="badge {% if d.status == 'completed' %}bg-success{% else %}bg-secondary{% endif %}">{{ 'Завершено' if d.status == 'completed' else 'Черновик' }}</span>
+              {% else %}
               <span class="status-chips" role="group" aria-label="Статус перемещения">
                 <span class="status-chip status-chip-wide status-chip-onassembly status-chip-reached"
                       title="На сборке: {{ (d.created_at|msk).strftime('%d.%m.%Y %H:%M') }}">Сб</span>
@@ -294,11 +336,14 @@
                 <span class="status-chip status-chip-wide status-chip-accepted{{ ' status-chip-reached' if d.received_at else '' }}"
                       title="Принято на МП: {{ (d.received_at|msk).strftime('%d.%m.%Y %H:%M') if d.received_at else 'еще не наступило' }}">Пр</span>
               </span>
-              {% if d.total_shortage_qty() %}<span class="badge bg-warning text-dark">Недовоз {{ d.total_shortage_qty() | round(3) }}</span>{% elif d.discrepancies %}<span class="badge bg-info text-dark">Излишек</span>{% endif %}
+              {% endif %}
+              {% if d.total_shortage_qty() %}<span class="badge bg-warning text-dark">Недовоз {{ d.total_shortage_qty() | qty }}</span>{% endif %}{% if d.total_excess_qty() %}<span class="badge bg-info text-dark">Излишек {{ d.total_excess_qty() | qty }}</span>{% endif %}
             {% endif %}
           </td>
           <td class="text-nowrap">
-            {% if d.status != 'completed' %}
+            {% if d.is_marketplace_return_document() %}
+              <span class="text-muted">—</span>
+            {% elif d.status != 'completed' %}
               <span class="text-muted">—</span>
             {% elif d.received_at %}
               <span class="badge bg-success" title="{{ (d.received_at|msk).strftime('%d.%m.%Y %H:%M') }}">Принято МП {{ (d.received_at|msk).strftime('%d.%m') }}</span>
@@ -328,6 +373,7 @@
             {% endif %}
           </td>
           <td class="text-center">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             <button type="button" class="btn btn-sm btn-link p-0 text-primary toggle-flag-btn" style="font-size:1.15rem; line-height:1; text-decoration:none;"
                   data-url="{{ url_for('movement.toggle_marketplace_request', doc_id=d.id) }}"
                   data-on-icon="✔" data-off-icon="☐"
@@ -336,21 +382,27 @@
                   title="{{ 'Заявка на МП создана ' + (d.marketplace_request_created_at|msk).strftime('%d.%m.%Y %H:%M') if d.marketplace_request_created_at else ('Отметить: заявка на маркетплейс создана' if d.marketplace_request_number else 'Сначала внесите номер заявки на МП') }}"
                   {% if not d.marketplace_request_number and not d.marketplace_request_created_at %}disabled{% endif %}
                   >{{ '✔' if d.marketplace_request_created_at else '☐' }}</button>
+            {% endif %}
           </td>
           <td style="min-width:100px">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             <div class="d-flex flex-nowrap gap-1">
               <input type="text" name="marketplace_request_number" form="mpReqForm{{ d.id }}" value="{{ d.marketplace_request_number or '' }}" class="form-control form-control-sm" style="width:100px" placeholder="№ заявки">
               <button type="submit" form="mpReqForm{{ d.id }}" class="btn btn-sm btn-outline-secondary">✓</button>
             </div>
+            {% endif %}
           </td>
           <td style="min-width:130px">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             <div class="d-flex flex-nowrap gap-1">
               <input type="date" name="delivery_slot_date" form="deliveryDateForm{{ d.id }}" value="{{ d.delivery_slot_date.isoformat() if d.delivery_slot_date else '' }}" class="form-control form-control-sm" style="width:130px">
               <button type="submit" form="deliveryDateForm{{ d.id }}" class="btn btn-sm btn-outline-secondary">✓</button>
             </div>
+            {% endif %}
           </td>
           {% if current_user.is_admin %}
           <td class="text-center">
+            {% if d.is_marketplace_return_document() %}—{% else %}
             {% set can_toggle_shipped = d.status == 'completed' and d.marketplace_request_created_at and d.marketplace_request_number %}
             <button type="button" class="btn btn-sm btn-link p-0 text-primary toggle-flag-btn" style="font-size:1.15rem; line-height:1; text-decoration:none;"
                   data-url="{{ url_for('movement.toggle_shipped', doc_id=d.id) }}"
@@ -360,6 +412,7 @@
                   title="{% if d.shipped_at %}Передано транспорту {{ (d.shipped_at|msk).strftime('%d.%m.%Y %H:%M') }}{% elif can_toggle_shipped %}Отметить: транспорт забрал товар{% else %}Сначала завершите перемещение, внесите номер и отметьте заявку на МП{% endif %}"
                   {% if not can_toggle_shipped or d.received_at %}disabled{% endif %}
                   >{{ '✅' if d.shipped_at else '☐' }}</button>
+            {% endif %}
           </td>
           {% endif %}
           <td>
@@ -384,6 +437,8 @@
           <span class="fw-bold">{{ d.number }}</span>
           {% if d.status == 'merged' %}
             <span class="badge badge-status-merged">Объединен</span>
+          {% elif d.is_marketplace_return_document() %}
+            <span class="badge {% if d.status == 'completed' %}bg-success{% else %}bg-secondary{% endif %}">{{ 'Завершено' if d.status == 'completed' else 'Черновик' }}</span>
           {% elif d.received_at %}
             <span class="badge status-chip-accepted">Принято МП</span>
           {% elif d.shipped_at %}
@@ -399,7 +454,7 @@
         <div class="small text-muted">{{ d.from_warehouse.name }} → {% if d.to_warehouse.marketplace %}<span class="badge bg-secondary">{{ d.to_warehouse.marketplace_label() }}</span> {% endif %}{{ d.to_warehouse.name }}</div>
         {% set mobile_total_qty = d.total_sent_qty() %}
         <div class="small text-muted">{{ (d.created_at|msk).strftime('%d.%m.%Y') }} · {{ d.lines.count() }} короб. · {{ mobile_total_qty | int if mobile_total_qty == mobile_total_qty | int else mobile_total_qty | round(3) }} шт.{% if d.received_at %}{% set mobile_accepted_qty = d.total_received_qty() %} (принято {{ mobile_accepted_qty | int if mobile_accepted_qty == mobile_accepted_qty | int else mobile_accepted_qty | round(3) }}){% endif %}{% if d.created_by %} · Автор: {{ d.created_by.display_name() }}{% endif %}</div>
-        {% if d.status == 'completed' and not d.received_at %}
+        {% if d.status == 'completed' and not d.received_at and not d.is_marketplace_return_document() %}
           <div class="mt-1">
             {% if d.is_waiting_marketplace_request() %}
             <span class="badge bg-secondary fw-bold">{{ d.transit_status_label() }}</span>
@@ -477,6 +532,9 @@
   const selectedDocsCount = document.getElementById("selectedDocsCount");
   const selectedDocsCount2 = document.getElementById("selectedDocsCount2");
   const selectedDocsCount3 = document.getElementById("selectedDocsCount3");
+  const changeDestBtn = document.getElementById("changeDestBtn");
+  const newDestSelect = document.getElementById("newDestSelect");
+  const selectedDocsCount4 = document.getElementById("selectedDocsCount4");
 
   function updatePrintButtonState() {
     const checked = docCheckboxes.filter((cb) => cb.checked);
@@ -488,6 +546,12 @@
     });
     selectedDocsCount.textContent = checkedCount;
     selectedDocsCount2.textContent = checkedCount;
+    if (changeDestBtn) {
+      changeDestBtn.disabled = checkedCount === 0 || !newDestSelect.value;
+      changeDestBtn.classList.toggle("btn-outline-secondary", changeDestBtn.disabled);
+      changeDestBtn.classList.toggle("btn-primary", !changeDestBtn.disabled);
+      selectedDocsCount4.textContent = checkedCount;
+    }
     if (mergeDocsBtn) {
       const allDrafts = checked.every((cb) => cb.dataset.status === "draft");
       mergeDocsBtn.disabled = checkedCount < 2 || !allDrafts;
@@ -496,6 +560,8 @@
       selectedDocsCount3.textContent = checkedCount;
     }
   }
+
+  if (newDestSelect) newDestSelect.addEventListener("change", updatePrintButtonState);
 
   if (selectAllDocs) {
     selectAllDocs.addEventListener("change", () => {

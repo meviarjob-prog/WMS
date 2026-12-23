@@ -59,11 +59,35 @@ def test_admin_bypasses_section_restriction(db, client, admin_user):
     assert client.get("/movement/").status_code == 200
 
 
+def test_marketplace_returns_available_to_admin_and_developer(db, client, admin_user):
+    """Возвраты доступны администратору и закрытой роли разработчика."""
+    _login_as(client, admin_user)
+    admin_response = client.get("/marketplace-returns/")
+    assert admin_response.status_code == 200
+
+    developer = User.query.filter_by(role="developer").first()
+    assert developer is not None
+    assert developer.has_section_access("marketplace_returns")
+    assert developer.has_section_access("movement")
+    assert developer.can_view_movements()
+
+
+def test_developer_role_is_not_assignable_from_role_update(db, client_logged_in):
+    user = _make_staff_user()
+    response = client_logged_in.post(
+        f"/users/{user.id}/role", data={"role": "developer"}, follow_redirects=True
+    )
+    assert response.status_code == 200
+    assert User.query.get(user.id).role == "warehouse"
+    assert "Некорректная роль" in response.get_data(as_text=True)
+
+
 def test_nav_hides_restricted_sections(db, client):
     user = _make_staff_user(allowed_sections="movement")
     _login_as(client, user)
 
     html = client.get("/movement/").get_data(as_text=True)
+    assert 'class="navbar navbar-expand-lg navbar-dark bg-dark mb-4 sticky-top shadow-sm"' in html
     assert 'href="/movement/">Перемещение</a>' in html
     assert 'href="/receiving/">Приемка</a>' not in html
     assert 'href="/inventory/">Инвентаризация</a>' not in html
