@@ -34,6 +34,10 @@ from .integration_wb import get_wb_token
 
 bp = Blueprint("marketplace_returns", __name__)
 
+# Не запрашиваем многолетнюю историю маркетплейсов: она перегружает API и
+# приводит к 504 на прокси. Рабочая история возвратов начинается с этой даты.
+RETURNS_SYNC_START = date(2026, 11, 1)
+
 RETURN_WAREHOUSES = {
     "RETURN_PVZ": "Возврат из ПВЗ",
     "RETURN_CHARITY": "Благотворительность",
@@ -443,15 +447,18 @@ def _sync_one(marketplace):
             if not token:
                 raise WbApiError("токен WB API не настроен")
             today = date.today()
+            start_date = max(RETURNS_SYNC_START, today - timedelta(days=365))
             rows = fetch_wb_returns_at_pickup_points(
-                token, (today - timedelta(days=365)).isoformat(), (today + timedelta(days=1)).isoformat()
+                token, start_date.isoformat(), (today + timedelta(days=1)).isoformat()
             )
             created, updated = _upsert_rows("wb", rows, _wb_normalized)
         elif marketplace == "ozon":
             client_id, api_key = get_ozon_credentials()
             if not client_id or not api_key:
                 raise OzonApiError("Client-Id или Api-Key Ozon не настроены")
-            rows = fetch_returns_at_pickup_points(client_id, api_key)
+            today = date.today()
+            days_back = max(1, (today - RETURNS_SYNC_START).days + 1)
+            rows = fetch_returns_at_pickup_points(client_id, api_key, days_back=days_back)
             created, updated = _upsert_rows("ozon", rows, _ozon_normalized)
         else:
             raise ValueError(f"Неизвестный маркетплейс: {marketplace}")
@@ -493,7 +500,11 @@ def index():
     # Рабочий раздел показывает только возвраты, которые уже фактически
     # забрали из ПВЗ. Строки «в пути/готов к выдаче/ожидает забора» могут
     # оставаться в истории синхронизации, но не попадают в этот список.
-    query = MarketplaceReturn.query.filter(MarketplaceReturn.picked_up_at.isnot(None))
+    cutoff = datetime.combine(RETURNS_SYNC_START, datetime.min.time())
+    recent_return = func.coalesce(MarketplaceReturn.source_updated_at, MarketplaceReturn.first_seen_at) >= cutoff
+    query = MarketplaceReturn.query.filter(
+        MarketplaceReturn.picked_up_at.isnot(None), recent_return
+    )
     if state == "active":
         query = query.filter(MarketplaceReturn.is_active.is_(True))
     elif state == "archive":
@@ -513,7 +524,7 @@ def index():
     rows = query.order_by(MarketplaceReturn.expires_at.asc(), MarketplaceReturn.id.desc()).limit(1000).all()
     stock_rows = (
         MarketplaceReturn.query.join(Warehouse, MarketplaceReturn.current_warehouse_id == Warehouse.id)
-        .filter(Warehouse.code == "RETURN_PVZ", MarketplaceReturn.decision.is_(None))
+        .filter(Warehouse.code == "RETURN_PVZ", MarketplaceReturn.decision.is_(None), recent_return)
         .order_by(MarketplaceReturn.updated_at.desc(), MarketplaceReturn.id.desc())
         .limit(1000).all()
     )
