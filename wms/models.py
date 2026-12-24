@@ -1219,6 +1219,10 @@ class MovementDocument(db.Model):
     # сохраняются в документе и перечисляются здесь через запятую.
     receipt_from_act = db.Column(db.Boolean, nullable=True)
     receipt_returned_boxes = db.Column(db.Text, nullable=True)
+    # Кто записал приемку, если это сделала не WMS: "woronka" — Воронка по
+    # проведенной приемке в 1С (см. movement.apply_external_receipt). Отменить
+    # через обмен можно только такую приемку. NULL — приемка сделана в WMS.
+    receipt_source = db.Column(db.String(30), nullable=True)
     # "Дата поставки" — дата слота, забронированного на маркетплейсе для
     # приемки этого перемещения (см. чат), вносится вручную. Используется
     # при печати стикеров отправления (см. utils.shipping_label_pdf) вместо
@@ -1348,6 +1352,11 @@ class MovementReceiptDiscrepancy(db.Model):
     nomenclature_id = db.Column(db.Integer, db.ForeignKey("nomenclature.id"), nullable=False)
     expected_qty = db.Column(db.Float, nullable=False)
     received_qty = db.Column(db.Float, nullable=False)
+    # Сколько излишка на самом деле списано с неразмещенного остатка
+    # отправителя: остатка могло не хватить, и вернуть при отмене приемки надо
+    # ровно столько же, иначе на складе появится лишний товар. NULL — старые
+    # записи, у них возвращается весь излишек, как раньше.
+    stock_taken = db.Column(db.Float, nullable=True)
 
     document = db.relationship(
         "MovementDocument", backref=db.backref("discrepancies", cascade="all, delete-orphan")

@@ -1902,14 +1902,21 @@ def _apply_receipt_stock_difference(doc, nomenclature_id, expected_qty, received
     расхождении и снимке документа. Излишек по-прежнему списывается с
     неразмещенного остатка отправителя, поскольку он физически уехал сверх
     состава коробов.
+
+    Возвращает, сколько излишка реально списано: неразмещенного остатка могло
+    не хватить, и при отмене приемки вернуть нужно ровно это количество (см.
+    MovementReceiptDiscrepancy.stock_taken).
     """
     excess = max(received_qty - expected_qty, 0)
+    taken = 0
     if excess:
+        taken = min(max(UnplacedStock.available(doc.from_warehouse_id, nomenclature_id), 0), excess)
         UnplacedStock.consume(doc.from_warehouse_id, nomenclature_id, excess)
         _adjust_shortage_stock(nomenclature_id, -excess)
     shortage = max(expected_qty - received_qty, 0)
     if shortage:
         _adjust_shortage_stock(nomenclature_id, shortage)
+    return taken
 
 
 def _revert_document_receipt(doc):
@@ -1921,6 +1928,9 @@ def _revert_document_receipt(doc):
     """
     current = _expected_qty_by_nomenclature(doc)
     discrepancies = {d.nomenclature_id: d for d in doc.discrepancies}
+    # Принятое сверх заявки, чего в коробах нет вовсе: план оно тоже выполняло.
+    for nomenclature_id in discrepancies:
+        current.setdefault(nomenclature_id, 0)
     for nomenclature_id, qty in current.items():
         actual_qty = discrepancies.get(nomenclature_id).received_qty if nomenclature_id in discrepancies else qty
         plan_line = ShipmentPlanLine.query.filter_by(
@@ -1971,7 +1981,7 @@ def _revert_document_receipt(doc):
             UnplacedStock.add(
                 doc.from_warehouse_id,
                 discrepancy.nomenclature_id,
-                discrepancy.excess_qty(),
+                discrepancy.excess_qty() if discrepancy.stock_taken is None else discrepancy.stock_taken,
             )
 
 
@@ -1997,6 +2007,7 @@ def unreceive(doc_id):
     doc.receipt_changed_boxes = None
     doc.receipt_from_act = None
     doc.receipt_returned_boxes = None
+    doc.receipt_source = None
     for line in doc.lines:
         line.not_delivered = False
     if doc.synced_to_1c_at is not None:
@@ -2194,8 +2205,9 @@ def _receive_from_act(doc, payload):
         got_qty = received.get(nid, 0)
         # Излишек физически взят с остатка отправителя. Недовоз при этом
         # состав коробов не меняет — он только фиксируется расхождением.
+        taken = None
         if got_qty > exp_qty:
-            _apply_receipt_stock_difference(doc, nid, exp_qty, got_qty)
+            taken = _apply_receipt_stock_difference(doc, nid, exp_qty, got_qty)
         elif got_qty < exp_qty:
             _adjust_shortage_stock(nid, exp_qty - got_qty)
         plan_line = ShipmentPlanLine.query.filter_by(
@@ -2206,6 +2218,7 @@ def _receive_from_act(doc, payload):
         if got_qty != exp_qty:
             db.session.add(MovementReceiptDiscrepancy(
                 document_id=doc.id, nomenclature_id=nid, expected_qty=exp_qty, received_qty=got_qty,
+                stock_taken=taken,
             ))
 
     doc.sent_qty_snapshot = sent_total
@@ -2410,15 +2423,16 @@ def _apply_receive(doc, expected, received_by_nomenclature):
         if received_qty != expected_qty:
             has_discrepancy = True
             shortage_qty += max(expected_qty - received_qty, 0)
+            taken = _apply_receipt_stock_difference(doc, nomenclature_id, expected_qty, received_qty)
             db.session.add(
                 MovementReceiptDiscrepancy(
                     document_id=doc.id,
                     nomenclature_id=nomenclature_id,
                     expected_qty=expected_qty,
                     received_qty=received_qty,
+                    stock_taken=taken,
                 )
             )
-            _apply_receipt_stock_difference(doc, nomenclature_id, expected_qty, received_qty)
 
     # Перезаписываем всегда, а не только если было пусто: expected посчитан
     # заново в начале receive(), по текущему содержимому короба на момент
@@ -2435,6 +2449,104 @@ def _apply_receive(doc, expected, received_by_nomenclature):
     doc.received_at = datetime.utcnow()
     db.session.commit()
     return has_discrepancy, shortage_qty, total_received_qty
+
+
+RECEIPT_SOURCE_WORONKA = "woronka"
+
+
+class ExternalReceiptError(Exception):
+    """Понятная причина, почему приемку нельзя записать или отменить через обмен."""
+
+
+def received_qty_by_nomenclature(doc):
+    """Сколько какого товара принято по записанной приемке: состав коробов
+    (без недоехавших) плюс поправки из расхождений."""
+    received = _expected_qty_by_nomenclature(doc)
+    for discrepancy in doc.discrepancies:
+        received[discrepancy.nomenclature_id] = discrepancy.received_qty
+    return received
+
+
+def external_receipt_block(doc, received, has_returned_box):
+    """Почему приемку этого перемещения нельзя записать или поправить через
+    обмен (пусто — можно). Поправить можно только приемку, которая ничего не
+    сделала с коробами: возвращенный отправителю короб или добавленный в короб
+    излишек автоматически назад не разобрать. received — принято по товарам,
+    has_returned_box — есть недоехавший короб: их считает вызывающий, чтобы
+    список перемещений не читал короба по одному."""
+    if doc.status != "completed":
+        return "сборка перемещения не завершена"
+    if doc.marketplace_request_created_at is None or not (doc.marketplace_request_number or "").strip():
+        # Отметку не ставим сами: по ней перемещение уходит в очередь обмена с
+        # 1С и могло бы задвоить отгрузку, введенную там вручную.
+        return "в WMS не отмечено, что заявка на маркетплейс создана"
+    if doc.received_at is None:
+        return ""
+    if doc.receipt_changed_boxes is not False or doc.receipt_from_act or doc.receipt_returned_boxes or has_returned_box:
+        return "приемка в WMS меняла короба, исправить может только администратор WMS"
+    total = sum(received.values())
+    if doc.received_qty_snapshot is not None and abs(total - doc.received_qty_snapshot) > 1e-6:
+        return "состав коробов меняли после приемки, исправить может только администратор WMS"
+    return ""
+
+
+def _forget_receipt(doc):
+    _revert_document_receipt(doc)
+    for discrepancy in list(doc.discrepancies):
+        db.session.delete(discrepancy)
+    db.session.flush()
+    db.session.expire(doc, ["discrepancies"])
+
+
+def _external_receipt_ready(doc):
+    if doc.is_marketplace_return_document():
+        raise ExternalReceiptError("это перемещение возврата, приемки маркетплейса у него нет")
+    returned = any(line.not_delivered for line in doc.lines)
+    if reason := external_receipt_block(doc, received_qty_by_nomenclature(doc), returned):
+        raise ExternalReceiptError(reason)
+    if _running_review_job() is not None:
+        raise ExternalReceiptError("в WMS идет проверка приемки, повторите через несколько минут")
+
+
+def apply_external_receipt(doc, received):
+    """Записать приемку МП с количествами из Воронки ({id товара: принято});
+    товар, которого в received нет, — принято 0. Уже записанная приемка
+    заменяется новой. Короба не меняются: недовоз и излишек остаются
+    расхождениями, а разбирает их человек — поэтому и отгрузка в 1С не
+    переписывается (composition_changed_at не трогаем)."""
+    _external_receipt_ready(doc)
+    if not any(qty > 0 for qty in received.values()):
+        raise ExternalReceiptError("принято 0 шт. по всем товарам: такую приемку проверяют вручную")
+    before = doc.received_at
+    if before is not None:
+        _forget_receipt(doc)
+    if doc.shipped_at is None:
+        # Маркетплейс принял товар — значит, транспорт его забрал, а кнопку не
+        # нажали. Точного времени нет, берем завершение сборки.
+        doc.shipped_at = doc.completed_at or datetime.utcnow()
+    expected = _expected_qty_by_nomenclature(doc)
+    for nomenclature_id in received:
+        expected.setdefault(nomenclature_id, 0)
+    doc.receipt_source = RECEIPT_SOURCE_WORONKA
+    _apply_receive(doc, expected, {nid: received.get(nid, 0) for nid in expected})
+    if before is not None:
+        doc.received_at = before
+        db.session.commit()
+
+
+def cancel_external_receipt(doc):
+    """Снять приемку, которую записала Воронка: перемещение снова «В пути»."""
+    if doc.received_at is None:
+        raise ExternalReceiptError("приемка уже снята")
+    if doc.receipt_source != RECEIPT_SOURCE_WORONKA:
+        raise ExternalReceiptError("приемку записали в WMS, отменить ее можно только там")
+    _external_receipt_ready(doc)
+    _forget_receipt(doc)
+    doc.received_at = None
+    doc.received_qty_snapshot = None
+    doc.receipt_changed_boxes = None
+    doc.receipt_source = None
+    db.session.commit()
 
 
 def _nomenclature_for_ozon_sku_info(sku_info):
