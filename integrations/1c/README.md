@@ -494,3 +494,19 @@ GET /integrations/1c/api/movements-in-transit?days=120
    "request_number": "42411432", "completed_at": "…", "shipped_at": "…", "delivery_slot_date": "2026-12-15",
    "lines": [{"barcode": "2000595128019", "barcode2": null, "sku": "…", "name": "…", "qty": 30.0}]}]}
 ```
+
+## Чтение для ИИ-логиста (Woronka)
+
+Три метода только для чтения. Токен — тот же, но **только заголовком**
+`X-1C-Token` (в адресе не принимается). Ничего не меняют и очередь выгрузки
+не трогают.
+
+- `GET /integrations/1c/api/movements?q=PER-002300` или `?q=<№ заявки МП>` —
+  перемещение с составом каждого короба (`boxes[].items`), отметкой
+  `not_delivered`, количествами `sent_qty`/`received_qty` и расхождениями
+  приемки (`discrepancies`). Совпадение точное, до 20 документов.
+- `GET /integrations/1c/api/boxes?number=BOX-000123` или `?barcode=<ШК товара>` —
+  где лежит короб или товар: склад, место, состав, в каких перемещениях был;
+  по товару еще `unplaced` (неразмещенный остаток). До 500 коробов, всего — `total`.
+- `GET /integrations/1c/api/inventories?days=60` — завершенные инвентаризации;
+  `?number=INV-000012` — лист целиком: `lines` и номера `boxes`.
