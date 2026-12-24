@@ -8,11 +8,12 @@
 из общей проверки логина в wms/__init__.py — см. API_1C_PUBLIC_ENDPOINTS.
 """
 
+import hmac
 import re
 import secrets
 from datetime import datetime, time, timedelta
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from sqlalchemy import and_, func, or_
 
@@ -28,6 +29,10 @@ from ..models import (
 bp = Blueprint("integration_1c", __name__)
 
 TOKEN_KEY = "api_1c_token"
+
+# Сколько коробов с одним товаром отдает /api/boxes: ходовой товар лежит в
+# сотнях коробов, а общее число возвращается отдельно (total).
+API_MAX_BOXES = 500
 
 # 1С не заводит отдельный физический склад под каждый склад-город
 # маркетплейса (те создаются в WMS автоматически при загрузке плана
@@ -154,6 +159,12 @@ API_1C_PUBLIC_ENDPOINTS = {
     "integration_1c.movements_in_transit",
     "integration_1c.export_confirm",
     "integration_1c.reconciliation",
+    "integration_1c.api_movements",
+    "integration_1c.api_boxes",
+    "integration_1c.api_inventories",
+    "integration_1c.api_acceptances",
+    "integration_1c.api_acceptance_save",
+    "integration_1c.api_acceptance_cancel",
 }
 
 
@@ -898,6 +909,359 @@ def movements_in_transit():
             }
         )
     return jsonify({"ok": True, "at": iso(datetime.utcnow()), "days": days, "documents": documents})
+
+
+def _check_header_token():
+    """Токен обмена — только заголовком и через compare_digest (новые методы)."""
+    token, expected = request.headers.get("X-1C-Token") or "", _get_token() or ""
+    return bool(expected) and hmac.compare_digest(token.encode(), expected.encode())
+
+
+def _api_time(value):
+    return value.isoformat(timespec="seconds") + "Z" if value else None
+
+
+def _api_items(rows):
+    """Состав короба или строки листа для внешнего чтения."""
+    return [
+        {"barcode": r.nomenclature.barcode, "barcode2": r.nomenclature.barcode2, "sku": r.nomenclature.sku,
+         "name": r.nomenclature.name, "size": r.nomenclature.size, "qty": float(r.qty or 0)}
+        for r in rows
+    ]
+
+
+def _api_found(key, rows):
+    return jsonify({"ok": True, "at": _api_time(datetime.utcnow()), key: rows})
+
+
+API_FORBIDDEN = ({"ok": False, "error": "Неверный или отсутствующий токен"}, 401)
+API_NO_QUERY = ({"ok": False, "error": "Не указано, что искать"}, 400)
+
+
+@bp.route("/api/movements")
+def api_movements():
+    """Перемещения по номеру WMS (PER-…) или № заявки на маркетплейс (?q=, точное
+    совпадение) — с составом КАЖДОГО короба и расхождениями приемки. Только
+    чтение, токен обмена с 1С. Нужен Woronka: ИИ-логист разбирает расхождения
+    поставок без входа в WMS через браузер."""
+    if not _check_header_token():
+        return API_FORBIDDEN
+    q = request.args.get("q", "").strip()
+    if not q:
+        return API_NO_QUERY
+    docs = (
+        MovementDocument.query.filter(
+            db.or_(MovementDocument.number == q.upper(), MovementDocument.marketplace_request_number == q)
+        )
+        .order_by(MovementDocument.id)
+        .limit(20)
+        .all()
+    )
+    rows = []
+    for doc in docs:
+        rows.append(
+            {
+                "number": doc.number,
+                "status": doc.status,
+                "merged_into": doc.merged_into.number if doc.merged_into else None,
+                "request_number": doc.marketplace_request_number,
+                "from_warehouse": doc.from_warehouse.name,
+                "to_warehouse": doc.to_warehouse.name,
+                "created_at": _api_time(doc.created_at),
+                "completed_at": _api_time(doc.completed_at),
+                "shipped_at": _api_time(doc.shipped_at),
+                "received_at": _api_time(doc.received_at),
+                "composition_changed_at": _api_time(doc.composition_changed_at),
+                "sent_qty": float(doc.total_sent_qty() or 0),
+                "received_qty": float(doc.total_received_qty() or 0) if doc.received_at else None,
+                "boxes": [
+                    {
+                        "number": line.box.box_number,
+                        "from_cell": line.from_cell.code if line.from_cell else None,
+                        "scanned_at": _api_time(line.scanned_at),
+                        "not_delivered": bool(line.not_delivered),
+                        "items": _api_items(line.box.items),
+                    }
+                    for line in doc.lines
+                ],
+                "discrepancies": [
+                    {"barcode": d.nomenclature.barcode, "name": d.nomenclature.name,
+                     "sent": float(d.expected_qty), "received": float(d.received_qty)}
+                    for d in doc.discrepancies
+                ],
+            }
+        )
+    return _api_found("movements", rows)
+
+
+@bp.route("/api/boxes")
+def api_boxes():
+    """Короба по номеру (?number=) или по штрихкоду товара (?barcode=): склад,
+    место, состав, в каких перемещениях были; по товару — еще и неразмещенный
+    остаток. То же, что «Поиск товара» и карточка короба. Только чтение, токен
+    обмена с 1С."""
+    if not _check_header_token():
+        return API_FORBIDDEN
+    from ..models import Box, BoxItem, MovementLine, UnplacedStock
+
+    number, barcode = request.args.get("number", "").strip(), request.args.get("barcode", "").strip()
+    item, unplaced, boxes, total = None, [], [], 0
+    if number:
+        box = Box.find_by_scanned_code(number.upper())
+        boxes, total = ([box], 1) if box else ([], 0)
+    elif barcode:
+        item = Nomenclature.find_by_barcode(barcode)
+        if item is not None:
+            query = Box.query.join(BoxItem, BoxItem.box_id == Box.id).filter(
+                BoxItem.nomenclature_id == item.id, BoxItem.qty > 0
+            )
+            total = query.distinct().count()
+            boxes = query.distinct().order_by(Box.id.desc()).limit(API_MAX_BOXES).all()
+            unplaced = UnplacedStock.query.filter_by(nomenclature_id=item.id).filter(UnplacedStock.qty != 0).all()
+    else:
+        return API_NO_QUERY
+    trips = {}
+    if boxes:
+        for box_id, doc_number in (
+            db.session.query(MovementLine.box_id, MovementDocument.number)
+            .join(MovementDocument, MovementDocument.id == MovementLine.document_id)
+            .filter(MovementLine.box_id.in_([b.id for b in boxes]))
+            .order_by(MovementDocument.id)
+        ):
+            trips.setdefault(box_id, []).append(doc_number)
+    return jsonify(
+        {
+            "ok": True,
+            "at": _api_time(datetime.utcnow()),
+            "found": bool(boxes or item),
+            "total": total,
+            "boxes": [
+                {
+                    "number": b.box_number,
+                    "warehouse": b.warehouse.name,
+                    "place": b.location_label(),
+                    "created_at": _api_time(b.created_at),
+                    "arrived_at": _api_time(b.warehouse_arrived_at),
+                    "last_scanned_at": _api_time(b.last_scanned_at),
+                    "movements": trips.get(b.id, []),
+                    "items": _api_items(b.items),
+                }
+                for b in boxes
+            ],
+            "unplaced": [{"warehouse": u.warehouse.name, "qty": float(u.qty)} for u in unplaced],
+        }
+    )
+
+
+@bp.route("/api/inventories")
+def api_inventories():
+    """Инвентаризации: без параметров — последние завершенные (?days=, по
+    умолчанию 60) без состава; ?number=INV-… — лист целиком: посчитано по товарам
+    и отсканированные короба. Только чтение, токен обмена с 1С."""
+    if not _check_header_token():
+        return API_FORBIDDEN
+    number = request.args.get("number", "").strip().upper()
+    query = InventoryDocument.query
+    if number:
+        docs = query.filter_by(number=number).all()
+    else:
+        try:
+            days = max(1, min(int(request.args.get("days", 60)), 730))
+        except ValueError:
+            days = 60
+        docs = (
+            query.filter(
+                InventoryDocument.status == "completed",
+                InventoryDocument.completed_at >= datetime.utcnow() - timedelta(days=days),
+            )
+            .order_by(InventoryDocument.id.desc())
+            .limit(500)
+            .all()
+        )
+    rows = []
+    for doc in docs:
+        place = doc.cell or doc.zone
+        row = {
+            "number": doc.number,
+            "status": doc.status,
+            "warehouse": doc.warehouse.name,
+            "place": place.code if place else None,
+            "completed_at": _api_time(doc.completed_at),
+            "qty": float(doc.total_qty() or 0),
+        }
+        if number:
+            row["lines"] = _api_items(doc.lines)
+            row["boxes"] = [s.box.box_number for s in doc.scanned_boxes]
+        rows.append(row)
+    return _api_found("inventories", rows)
+
+
+def _acceptance_payloads(docs):
+    """Перемещения на МП: отправлено и принято по товарам. blocked — почему
+    приемку нельзя записать или поправить через обмен. Состав читаем одним
+    запросом на пачку: за 90 дней здесь больше тысячи перемещений."""
+    from ..models import BoxItem, MovementLine, MovementReceiptDiscrepancy
+    from .movement import external_receipt_block
+
+    sent, kept, returned = {}, {}, set()
+    fixed = {}
+    for start in range(0, len(docs), 500):
+        ids = [d.id for d in docs[start:start + 500]]
+        for doc_id, not_delivered, nid, qty in (
+            db.session.query(MovementLine.document_id, MovementLine.not_delivered, BoxItem.nomenclature_id,
+                             func.sum(BoxItem.qty))
+            .join(BoxItem, BoxItem.box_id == MovementLine.box_id)
+            .filter(MovementLine.document_id.in_(ids))
+            .group_by(MovementLine.document_id, MovementLine.not_delivered, BoxItem.nomenclature_id)
+        ):
+            total = sent.setdefault(doc_id, {})
+            total[nid] = total.get(nid, 0) + (qty or 0)
+            if not_delivered:
+                returned.add(doc_id)
+            else:
+                part = kept.setdefault(doc_id, {})
+                part[nid] = part.get(nid, 0) + (qty or 0)
+        for d in MovementReceiptDiscrepancy.query.filter(MovementReceiptDiscrepancy.document_id.in_(ids)):
+            fixed.setdefault(d.document_id, {})[d.nomenclature_id] = d.received_qty
+    names, wanted = {}, sorted({nid for part in (sent, fixed) for by in part.values() for nid in by})
+    for start in range(0, len(wanted), 500):
+        names.update({n.id: n for n in Nomenclature.query.filter(Nomenclature.id.in_(wanted[start:start + 500]))})
+    rows = []
+    for doc in docs:
+        out = sent.get(doc.id, {})
+        got = {**kept.get(doc.id, {}), **fixed.get(doc.id, {})} if doc.received_at else {}
+        rows.append({
+            "number": doc.number,
+            "request_number": (doc.marketplace_request_number or "").strip(),
+            "marketplace": doc.to_warehouse.marketplace,
+            "from_warehouse": doc.from_warehouse.name,
+            "to_warehouse": doc.to_warehouse.name,
+            "completed_at": _api_time(doc.completed_at),
+            "shipped_at": _api_time(doc.shipped_at),
+            "received_at": _api_time(doc.received_at),
+            "source": doc.receipt_source,
+            "blocked": external_receipt_block(doc, got, doc.id in returned),
+            "lines": [
+                {"barcode": names[nid].barcode, "barcode2": names[nid].barcode2, "name": names[nid].name,
+                 "sent": float(out.get(nid, 0)), "received": float(got.get(nid, 0)) if doc.received_at else None}
+                for nid in sorted(set(out) | set(got)) if nid in names
+            ],
+        })
+    return rows
+
+
+@bp.route("/api/acceptances")
+def api_acceptances():
+    """Перемещения на склады МП с номером заявки за ?days= (по умолчанию 90, по
+    завершению сборки): отправлено и принято по каждому товару. Только чтение.
+    Нужен Воронке: сверить приемку WMS с проведенной приемкой в 1С."""
+    if not _check_header_token():
+        return API_FORBIDDEN
+    try:
+        days = max(1, min(int(request.args.get("days", 90)), 365))
+    except ValueError:
+        days = 90
+    docs = (
+        MovementDocument.query.join(Warehouse, MovementDocument.to_warehouse_id == Warehouse.id)
+        .filter(
+            MovementDocument.status == "completed",
+            Warehouse.marketplace.isnot(None),
+            func.coalesce(MovementDocument.marketplace_request_number, "") != "",
+            ~MovementDocument.marketplace_return_movements.any(),
+            func.coalesce(MovementDocument.completed_at, MovementDocument.created_at)
+            >= datetime.utcnow() - timedelta(days=days),
+        )
+        .order_by(MovementDocument.id)
+        .all()
+    )
+    return _api_found("documents", _acceptance_payloads(docs))
+
+
+def _acceptance_seen(data):
+    """Перемещение из запроса, если с момента чтения приемка не изменилась:
+    seen — «принято», которое видела Воронка (null — не принято). Возвращает
+    (документ, ответ с ошибкой)."""
+    from .movement import received_qty_by_nomenclature
+
+    doc = MovementDocument.query.filter_by(number=str(data.get("number") or "").strip().upper()).first()
+    if doc is None or doc.to_warehouse.marketplace is None:
+        return None, ({"ok": False, "error": "Перемещение на маркетплейс не найдено"}, 404)
+    now = sum(received_qty_by_nomenclature(doc).values()) if doc.received_at else None
+    seen = data.get("seen")
+    if (now is None) != (seen is None) or (now is not None and abs(now - float(seen)) > 1e-6):
+        return None, ({"ok": False, "error": "Приемку изменили после проверки, проверьте заново"}, 409)
+    return doc, None
+
+
+def _acceptance_request():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("seen"), (int, float, type(None))):
+        return None, API_NO_QUERY
+    return data, None
+
+
+@bp.route("/api/acceptance", methods=["POST"])
+def api_acceptance_save():
+    """Записать приемку МП: {number: "PER-…", request_number, seen, lines:
+    [{barcode, qty}]} — принято по каждому товару, остальное считается
+    непринятым. Повтор с другими количествами заменяет прежнюю приемку.
+    Состав коробов и отгрузка в 1С не меняются."""
+    if not _check_header_token():
+        return API_FORBIDDEN
+    from .movement import ExternalReceiptError, apply_external_receipt
+
+    data, error = _acceptance_request()
+    if error:
+        return error
+    lines = data.get("lines")
+    if not isinstance(lines, list) or not lines:
+        return API_NO_QUERY
+    doc, error = _acceptance_seen(data)
+    if error:
+        return error
+    if str(data.get("request_number") or "").strip() != (doc.marketplace_request_number or "").strip():
+        return {"ok": False, "error": "У перемещения в WMS другой номер заявки"}, 409
+    received, unknown = {}, []
+    for line in lines:
+        code, qty = (str(line.get("barcode") or "").strip(), line.get("qty")) if isinstance(line, dict) else ("", None)
+        if isinstance(qty, bool) or not isinstance(qty, (int, float)) or not 0 <= qty < 1_000_000:
+            return {"ok": False, "error": f"Неверное количество у штрихкода {code or '—'}"}, 400
+        item = Nomenclature.find_by_barcode(code) if code else None
+        if item is None:
+            unknown.append(code or "—")
+            continue
+        received[item.id] = received.get(item.id, 0) + qty
+    if unknown:
+        return {"ok": False, "error": "В WMS нет товаров со штрихкодами: " + ", ".join(unknown[:10])}, 422
+    try:
+        apply_external_receipt(doc, received)
+    except ExternalReceiptError as exc:
+        db.session.rollback()
+        return {"ok": False, "error": str(exc)}, 409
+    current_app.logger.warning("Приемка %s записана через обмен (Воронка): %s", doc.number, doc.received_qty_snapshot)
+    return jsonify({"ok": True, "document": _acceptance_payloads([doc])[0]})
+
+
+@bp.route("/api/acceptance/cancel", methods=["POST"])
+def api_acceptance_cancel():
+    """Снять приемку, которую записала Воронка: {number, seen}."""
+    if not _check_header_token():
+        return API_FORBIDDEN
+    from .movement import ExternalReceiptError, cancel_external_receipt
+
+    data, error = _acceptance_request()
+    if error:
+        return error
+    doc, error = _acceptance_seen(data)
+    if error:
+        return error
+    try:
+        cancel_external_receipt(doc)
+    except ExternalReceiptError as exc:
+        db.session.rollback()
+        return {"ok": False, "error": str(exc)}, 409
+    current_app.logger.warning("Приемка %s снята через обмен (Воронка)", doc.number)
+    return jsonify({"ok": True, "document": _acceptance_payloads([doc])[0]})
 
 
 @bp.route("/api/export")
