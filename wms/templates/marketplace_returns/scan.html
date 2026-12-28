@@ -5,10 +5,27 @@
 <p class="text-muted">Сканируйте стикер возврата или штрихкод короба Ozon.</p>
 <form id="returnScanForm" method="post" class="input-group input-group-lg mb-4" style="max-width:720px">
   <input type="hidden" name="mode" value="sticker">
-  <input id="returnScan" class="form-control" name="barcode" value="{{ code }}" placeholder="Стикер возврата или код короба" autocomplete="off" autofocus required>
+  <input id="returnScan" class="form-control" name="barcode" value="{{ code }}" placeholder="Стикер возврата или код короба" autocomplete="off" {% if not wb_link_code %}autofocus{% endif %} required>
   <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#returnScan">📷</button>
   <button class="btn btn-primary" type="submit">Найти</button>
 </form>
+
+{% if wb_link_code %}
+<section class="card mb-4" style="max-width:720px" aria-labelledby="wbQrTitle">
+  <div class="card-body">
+    <h2 class="h5" id="wbQrTitle">Сопоставить QR Wildberries</h2>
+    <p>QR <strong class="font-monospace">{{ wb_link_code }}</strong>. Введите полный числовой номер с этой же наклейки.</p>
+    <form method="post" action="{{ url_for('marketplace_returns.wb_qr_lookup') }}" class="input-group">
+      <input type="hidden" name="qr_code" value="{{ wb_link_code }}">
+      <input id="wbNumericSticker" class="form-control" name="sticker" inputmode="numeric"
+             placeholder="Полный номер стикера WB" aria-label="Полный номер стикера WB"
+             maxlength="32" autocomplete="off" autofocus required>
+      <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#wbNumericSticker" aria-label="Сканировать номер">📷</button>
+      <button type="submit" class="btn btn-primary">Найти возврат</button>
+    </form>
+  </div>
+</section>
+{% endif %}
 
 {% if deferred_boxes %}
 <section class="card mb-4" style="max-width:900px" aria-labelledby="deferredBoxesTitle">

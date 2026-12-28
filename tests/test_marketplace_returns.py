@@ -19,6 +19,7 @@ from wms.models import (
     UnplacedStock,
     User,
     Warehouse,
+    WbReturnStickerAlias,
 )
 from wms.utils.wb_api import fetch_wb_returns_at_pickup_points
 from wms.utils.ozon_api import fetch_returns_at_pickup_points
@@ -393,6 +394,42 @@ def test_pickup_rejects_return_no_longer_at_pickup_point(client_logged_in, db):
     db.session.refresh(record)
     assert record.picked_up_at is None
     assert MarketplaceReturnMovement.query.filter_by(return_id=record.id).count() == 0
+
+
+def test_wb_short_qr_can_be_confirmed_against_numeric_sticker_without_kiz(client_logged_in, db):
+    record = _return(_item())
+    record.sticker_code = "57767306703"
+    record.picked_up_at = datetime.utcnow()
+    db.session.commit()
+
+    scan = "/marketplace-returns/scan"
+    qr = "*DXMzJc8z"
+    scanned = client_logged_in.post(scan, data={"barcode": qr}, follow_redirects=True)
+    assert "Сопоставить QR Wildberries" in scanned.get_data(as_text=True)
+    invalid = client_logged_in.post(
+        "/marketplace-returns/wb-qr", data={"qr_code": qr, "sticker": "6703"},
+        follow_redirects=True,
+    )
+    assert "Проверьте полный номер стикера" in invalid.get_data(as_text=True)
+    assert WbReturnStickerAlias.query.count() == 0
+
+    preview = client_logged_in.post(
+        "/marketplace-returns/wb-qr", data={"qr_code": qr, "sticker": "5776730 6703"}
+    )
+    html = preview.get_data(as_text=True)
+    assert "57767306703" in html and "Товар возврата" in html
+    assert WbReturnStickerAlias.query.count() == 0
+    token = re.search(r'name="token" value="([^"]+)"', html).group(1)
+    confirmed = client_logged_in.post(
+        "/marketplace-returns/wb-qr/confirm", data={"token": token}, follow_redirects=True
+    )
+    assert f"/marketplace-returns/{record.id}/decision" in confirmed.get_data(as_text=True)
+    assert WbReturnStickerAlias.query.one().external_id == record.external_id
+    assert MovementDocument.query.count() == 0
+    repeated = client_logged_in.post(scan, data={"barcode": qr}, follow_redirects=True)
+    assert f"/marketplace-returns/{record.id}/decision" in repeated.get_data(as_text=True)
+    other_case = client_logged_in.post(scan, data={"barcode": qr.lower()}, follow_redirects=True)
+    assert "Сопоставить QR Wildberries" in other_case.get_data(as_text=True)
 
 
 def test_return_movements_are_not_exported_before_document_completion(client_logged_in, db):
