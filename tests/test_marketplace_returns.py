@@ -524,31 +524,52 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     ]
     db.session.add(AppSetting(key="api_1c_token", value="box-test-token"))
     db.session.commit()
-    result = client_logged_in.post("/marketplace-returns/box", data={"barcode": "BX20290502029"})
-    assert result.status_code == 200
-    html = result.get_data(as_text=True)
+    scan_url = "/marketplace-returns/scan"
+    result = client_logged_in.post(scan_url, data={"barcode": "BX20290502029"})
+    assert result.status_code == 302
+    detail = result.headers["Location"]
+    html = client_logged_in.get(detail).get_data(as_text=True)
     assert item.name in html
     assert mock_request.call_args_list[1].args[3]["last_id"] == "next"
     assert MovementDocument.query.count() == 0
-    token = re.search(r'name="token" value="([^"]+)"', html).group(1)
+    url = f"{detail}/action"
 
-    url = "/marketplace-returns/box/decision"
-    data = {"token": token, "decision": "sale"}
+    def scan_item():
+        response = client_logged_in.post(detail, data={"barcode": item.barcode})
+        return re.search(r'name="token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+
+    data = {"token": scan_item(), "action": "sale"}
     assert client_logged_in.post(url, data=data).status_code == 302
     assert client_logged_in.post(url, data=data).status_code == 302
-    doc = MovementDocument.query.one()
-    assert doc.from_warehouse.name == "Склад Озон"
-    assert doc.total_item_qty() == 3
-    assert UnplacedStock.available(doc.to_warehouse_id, item.id) == 3
+    client_logged_in.get(scan_url)
+    resumed = client_logged_in.post(scan_url, data={"barcode": "bx20290502029"})
+    assert resumed.headers["Location"] == detail
+    assert "Осталось отсортировать 2 шт." in client_logged_in.get(detail).get_data(as_text=True)
+    assert mock_request.call_count == 2
+    assert client_logged_in.post(url, data={"token": scan_item(), "action": "finish"}).status_code == 302
+    assert MovementDocument.query.count() == 0
+    for action in ("disposal", "sale"):
+        assert client_logged_in.post(url, data={"token": scan_item(), "action": action}).status_code == 302
+    assert MovementDocument.query.count() == 0
+    html = client_logged_in.get(detail).get_data(as_text=True)
+    token = re.search(r'name="token" value="([^"]+)"', html).group(1)
+    finished = client_logged_in.post(url, data={"token": token, "action": "finish"})
+    assert finished.headers["Location"] == scan_url
+    docs = {doc.to_warehouse.name: doc for doc in MovementDocument.query.all()}
+    sale_doc = docs["Основной склад"]
+    assert sale_doc.from_warehouse.name == "Склад Озон"
+    assert sale_doc.total_item_qty() == 2
+    assert docs["Брак"].total_item_qty() == 1
+    assert UnplacedStock.available(sale_doc.to_warehouse_id, item.id) == 2
 
     headers = {"X-1C-Token": "box-test-token"}
     export = "/integrations/1c/api/export"
     assert client_logged_in.get(export, headers=headers).get_json()["movements"] == []
-    assert client_logged_in.post(f"/movement/{doc.id}/complete").status_code == 302
+    assert client_logged_in.post(f"/movement/{sale_doc.id}/complete").status_code == 302
     payload = client_logged_in.get(export, headers=headers).get_json()
     assert payload["marketplace_return_movements"] == []
     assert payload["movements"][0]["lines"] == [
-        {"barcode": item.barcode, "name": item.name, "qty": 3}
+        {"barcode": item.barcode, "name": item.name, "qty": 2}
     ]
 
 

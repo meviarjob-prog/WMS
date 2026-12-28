@@ -4,6 +4,7 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 
@@ -13,6 +14,7 @@ from flask_login import current_user
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from ..extensions import db
 from ..models import (
@@ -22,6 +24,7 @@ from ..models import (
     MovementDocument,
     Nomenclature,
     OzonArticleMapping,
+    OzonReturnBox,
     UnplacedStock,
     Warehouse,
 )
@@ -751,7 +754,11 @@ def scan():
         code = request.form.get("barcode", "").strip()
         mode = request.form.get("mode", mode)
         selected_source_id = request.form.get("source_warehouse_id", type=int)
+        if mode == "sticker" and re.fullmatch(r"bx[0-9]+", code, re.IGNORECASE):
+            return _open_return_box(code)
         record = _find_by_scan(code, unidentified=mode == "unidentified")
+        if record is None and mode == "sticker" and re.fullmatch(r"[0-9]{15,24}", code):
+            return _open_return_box(code)
         if record is None:
             processed_query = MarketplaceReturn.query.filter(
                 MarketplaceReturn.decision.isnot(None),
@@ -905,94 +912,180 @@ def _box_records(return_id, box_id):
 
 @bp.route("/box", methods=["GET", "POST"])
 def box_scan():
-    code = request.form.get("barcode", "").strip()
-    rows = []
-    token = None
-    if request.method == "POST":
-        if not code or len(code) > 160:
-            abort(400)
+    if request.method == "GET":
+        return redirect(url_for("marketplace_returns.scan"))
+    return _open_return_box(request.form.get("barcode", "").strip())
+
+
+def _open_return_box(code):
+    if not code or len(code) > 160:
+        abort(400)
+    normalized = code.casefold()
+    box_id = normalized[2:] if normalized.startswith("bx") else normalized
+    box = OzonReturnBox.query.filter(
+        or_(OzonReturnBox.box_id == box_id, func.lower(OzonReturnBox.barcode) == normalized)
+    ).first()
+    if box is None:
         today = datetime.now(_MOSCOW_TZ).date()
         try:
             boxes = find_removal_boxes(*get_ozon_credentials(), code, today - timedelta(days=59), today)
         except OzonApiError as exc:
             flash(f"Ozon: {exc}", "danger")
+            return redirect(url_for("marketplace_returns.scan"))
+        if len(boxes) != 1:
+            flash(
+                "По этому коду найдено несколько коробов." if boxes
+                else "Короб не найден в отчётах Ozon за последние 60 дней.",
+                "warning",
+            )
+            return redirect(url_for("marketplace_returns.scan"))
+        (return_id, box_id), rows = next(iter(boxes.items()))
+        if _box_records(return_id, box_id).filter(MarketplaceReturn.decision.isnot(None)).first():
+            flash("Этот короб уже обработан в WMS.", "warning")
+            return redirect(url_for("marketplace_returns.scan"))
+        if not all(row.get("box_state") == "Получена" or _dt(row.get("given_out_date")) for row in rows):
+            flash("Ozon ещё не подтвердил выдачу короба.", "warning")
+            return redirect(url_for("marketplace_returns.scan"))
+        contents = []
+        for row in rows:
+            qty = row.get("quantity_for_return")
+            if not isinstance(qty, int) or qty < 1:
+                flash("Ozon не передал корректное количество для всех товаров короба.", "danger")
+                return redirect(url_for("marketplace_returns.scan"))
+            contents.append({
+                "name": _str(row.get("name")), "offer_id": _str(row.get("offer_id")),
+                "barcode": _str(row.get("barcode")), "qty": qty, "counts": {},
+            })
+        box = OzonReturnBox(
+            return_id=return_id, box_id=box_id,
+            barcode=next((_str(row["box_barcode"]) for row in rows if row.get("box_barcode")), None),
+            contents=json.dumps(contents, ensure_ascii=False),
+            picked_up_at=next((_dt(row["given_out_date"]) for row in rows if row.get("given_out_date")), None),
+        )
+        db.session.add(box)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            box = OzonReturnBox.query.filter_by(return_id=return_id, box_id=box_id).one()
+    if box.finished_at:
+        flash("Этот короб уже завершён в WMS.", "warning")
+        return redirect(url_for("marketplace_returns.scan"))
+    return redirect(url_for("marketplace_returns.box_detail", box_key=box.id))
+
+
+@bp.route("/box/<int:box_key>", methods=["GET", "POST"])
+def box_detail(box_key):
+    box = OzonReturnBox.query.get_or_404(box_key)
+    if box.finished_at:
+        flash("Этот короб уже завершён в WMS.", "warning")
+        return redirect(url_for("marketplace_returns.scan"))
+    lines = json.loads(box.contents)
+    remaining = sum(line["qty"] - sum(line["counts"].values()) for line in lines)
+    matched = None
+    item = None
+    if request.method == "POST":
+        code = request.form.get("barcode", "").strip().casefold()
+        candidates = []
+        for idx, line in enumerate(lines):
+            if sum(line["counts"].values()) >= line["qty"]:
+                continue
+            local_item = _find_nomenclature(line["barcode"], line["offer_id"])
+            if local_item is not None and local_item.barcode and code and code in {
+                line["barcode"].casefold(), local_item.barcode.casefold(),
+                (local_item.barcode2 or "").casefold(),
+            }:
+                candidates.append((idx, local_item))
+        if not candidates:
+            flash("Товар не найден среди оставшихся позиций. Проверьте штрихкод и карточку WMS.", "warning")
+        elif len({candidate.id for _, candidate in candidates}) > 1:
+            flash("По штрихкоду найдено несколько карточек. Проверьте номенклатуру.", "warning")
         else:
-            if len(boxes) != 1:
-                flash(
-                    "По этому коду найдено несколько коробов." if boxes
-                    else "Короб не найден в отчётах Ozon за последние 60 дней.",
-                    "warning",
-                )
-            else:
-                (return_id, box_id), rows = next(iter(boxes.items()))
-                if _box_records(return_id, box_id).filter(MarketplaceReturn.decision.isnot(None)).first():
-                    flash("Этот короб уже обработан в WMS.", "warning")
-                elif not all(row.get("box_state") == "Получена" or _dt(row.get("given_out_date")) for row in rows):
-                    flash("Ozon ещё не подтвердил выдачу короба.", "warning")
-                else:
-                    token = _box_token().dumps({
-                        "user": current_user.id, "return_id": return_id, "box_id": box_id,
-                        "rows": [{key: row.get(key) for key in
-                                  ("name", "offer_id", "barcode", "quantity_for_return", "given_out_date")}
-                                 for row in rows],
-                    })
-    return render_template("marketplace_returns/box.html", code=code, rows=rows,
+            matched, item = candidates[0]
+    token = _box_token().dumps({
+        "user": current_user.id, "box": box.id, "revision": box.revision,
+        "line": matched, "item": item.id if item else None,
+    })
+    return render_template("marketplace_returns/box.html", box=box, lines=lines,
+                           remaining=remaining, matched=matched, item=item,
                            token=token, decisions=DECISIONS)
 
 
-@bp.route("/box/decision", methods=["POST"])
-def box_decision():
+@bp.route("/box/<int:box_key>/action", methods=["POST"])
+def box_action(box_key):
+    box = OzonReturnBox.query.get_or_404(box_key)
+    detail = url_for("marketplace_returns.box_detail", box_key=box.id)
     try:
-        box = _box_token().loads(request.form.get("token", ""), max_age=600)
+        token = _box_token().loads(request.form.get("token", ""), max_age=600)
     except BadData:
-        flash("Срок подтверждения истёк. Отсканируйте короб ещё раз.", "warning")
-        return redirect(url_for("marketplace_returns.box_scan"))
-    decision = request.form.get("decision", "")
-    if box["user"] != current_user.id or decision not in DECISIONS:
+        flash("Срок подтверждения истёк. Повторите сканирование товара.", "warning")
+        return redirect(detail)
+    if token["user"] != current_user.id or token["box"] != box.id:
         abort(400)
-    return_id, box_id = box["return_id"], box["box_id"]
-    existing = _box_records(return_id, box_id).all()
-    if any(record.decision for record in existing):
-        flash("Этот короб уже обработан в WMS.", "warning")
-        return redirect(url_for("marketplace_returns.box_scan"))
-    lines = {}
-    for row in box["rows"]:
-        barcode, offer_id = (_str(row[key]) for key in ("barcode", "offer_id"))
-        item = _find_nomenclature(barcode, offer_id)
-        qty = row["quantity_for_return"]
-        if item is None or not item.barcode or not isinstance(qty, int) or qty <= 0:
-            flash(f"Проверьте карточку товара «{row['name']}» и количество в отчёте Ozon.", "danger")
-            return redirect(url_for("marketplace_returns.box_scan"))
-        if item.id in lines:
-            _, previous_qty, previous_date = lines[item.id]
-            lines[item.id] = (item, previous_qty + qty, previous_date)
-        else:
-            lines[item.id] = (item, qty, _dt(row["given_out_date"]))
-
-    source = _warehouse_for_return("STICKER_SOURCE_OZON", "Склад Озон")
-    destination = _decision_destination(decision)
+    if box.finished_at or token["revision"] != box.revision:
+        flash("Короб уже изменён. Проверьте текущий состав.", "warning")
+        return redirect(detail)
+    action = request.form.get("action", "")
+    lines = json.loads(box.contents)
     try:
-        document = _return_document_for_route(source, destination, current_user)
-        by_external_id = {record.external_id: record for record in existing}
-        for item, qty, picked_up_at in lines.values():
-            external_id = f"{OZON_BOX_PREFIX}{return_id}:{box_id}:{item.id}"
-            record = by_external_id.get(external_id)
-            if record is None:
-                record = MarketplaceReturn(marketplace="ozon", external_id=external_id)
-                db.session.add(record)
-            record.sticker_code = f"bx{box_id}"
-            record.order_number = return_id
-            record.nomenclature = item
-            record.product_name = item.name
-            record.product_barcode = item.barcode
-            record.quantity = qty
-            record.picked_up_at = picked_up_at or datetime.utcnow()
-            _add_return_decision(record, decision, document)
+        if action in DECISIONS and token["line"] is not None:
+            line = lines[token["line"]]
+            if sum(line["counts"].values()) >= line["qty"]:
+                flash("Все единицы этой позиции уже отсортированы.", "warning")
+                return redirect(detail)
+            if line.get("item_id") not in (None, token["item"]):
+                flash("Карточка товара изменилась после начала сортировки.", "danger")
+                return redirect(detail)
+            line["item_id"] = token["item"]
+            line["counts"][action] = line["counts"].get(action, 0) + 1
+            box.contents = json.dumps(lines, ensure_ascii=False)
+            db.session.commit()
+            return redirect(detail)
+        if action != "finish":
+            abort(400)
+        if any(sum(line["counts"].values()) != line["qty"] for line in lines):
+            flash("Сначала отсканируйте и отсортируйте все товары короба.", "warning")
+            return redirect(detail)
+        numbers = _finish_return_box(box, lines)
+        if numbers is None:
+            db.session.rollback()
+            flash("Проверьте карточки и штрихкоды отсортированных товаров.", "danger")
+            return redirect(detail)
         db.session.commit()
-    except IntegrityError:
+    except (IntegrityError, StaleDataError):
         db.session.rollback()
-        flash("Состав короба уже сохранён другим сотрудником. Повторите поиск.", "warning")
-    else:
-        flash(f"Короб bx{box_id} добавлен в перемещение {document.number}. "
-              "Завершите его в разделе «Перемещения» для отправки в 1С.", "success")
-    return redirect(url_for("marketplace_returns.box_scan"))
+        flash("Короб уже изменён другим сотрудником. Проверьте текущий состав.", "warning")
+        return redirect(detail)
+    flash(f"Короб завершён. Черновики перемещений: {', '.join(numbers)}.", "success")
+    return redirect(url_for("marketplace_returns.scan"))
+
+
+def _finish_return_box(box, lines):
+    grouped = {}
+    for line in lines:
+        item = db.session.get(Nomenclature, line["item_id"])
+        if item is None or not item.barcode:
+            return None
+        for decision, qty in line["counts"].items():
+            items = grouped.setdefault(decision, {})
+            items[item] = items.get(item, 0) + qty
+    if not grouped:
+        abort(400)
+    box.finished_at = datetime.utcnow()
+    db.session.flush()
+    source = _warehouse_for_return("STICKER_SOURCE_OZON", "Склад Озон")
+    numbers = []
+    for decision, items in grouped.items():
+        destination = _decision_destination(decision)
+        document = _return_document_for_route(source, destination, current_user)
+        numbers.append(document.number)
+        for item, qty in items.items():
+            record = MarketplaceReturn(
+                marketplace="ozon", external_id=f"{OZON_BOX_PREFIX}{box.return_id}:{box.box_id}:{item.id}:{decision}",
+                sticker_code=f"bx{box.box_id}", order_number=box.return_id, nomenclature=item,
+                product_name=item.name, product_barcode=item.barcode, quantity=qty,
+                picked_up_at=box.picked_up_at or box.finished_at,
+            )
+            db.session.add(record)
+            _add_return_decision(record, decision, document)
+    return numbers

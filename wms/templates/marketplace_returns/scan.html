@@ -2,11 +2,10 @@
 {% block title %}Обработка возврата{% endblock %}
 {% block content %}
 <h1 class="h3">Обработка возврата через ТСД</h1>
-<a class="btn btn-outline-primary mb-3" href="{{ url_for('marketplace_returns.box_scan') }}">Возврат по коробу Ozon</a>
-<p class="text-muted">Сканируйте стикер Ozon или Wildberries. Поиск запускается автоматически после сканирования.</p>
+<p class="text-muted">Сканируйте стикер возврата или штрихкод короба Ozon.</p>
 <form id="returnScanForm" method="post" class="input-group input-group-lg mb-4" style="max-width:720px">
   <input type="hidden" name="mode" value="sticker">
-  <input id="returnScan" class="form-control" name="barcode" value="{{ code }}" placeholder="Стикер возврата" autocomplete="off" autofocus required>
+  <input id="returnScan" class="form-control" name="barcode" value="{{ code }}" placeholder="Стикер возврата или код короба" autocomplete="off" autofocus required>
   <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#returnScan">📷</button>
   <button class="btn btn-primary" type="submit">Найти</button>
 </form>
@@ -45,6 +44,7 @@
   if (!input || !form) return;
   let timer;
   const submit = () => {
+    clearTimeout(timer);
     if (input.value.trim()) form.requestSubmit();
   };
   input.addEventListener('keydown', (event) => {

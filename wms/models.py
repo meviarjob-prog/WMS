@@ -546,6 +546,26 @@ class MarketplaceReturn(db.Model):
         return "Ожидает забора из ПВЗ"
 
 
+class OzonReturnBox(db.Model):
+    """Состав короба из отчёта Ozon и результаты поштучной сортировки."""
+
+    __tablename__ = "ozon_return_boxes"
+    __table_args__ = (
+        db.UniqueConstraint("return_id", "box_id", name="uq_ozon_return_box"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    return_id = db.Column(db.String(80), nullable=False)
+    box_id = db.Column(db.String(80), nullable=False, index=True)
+    barcode = db.Column(db.String(160), nullable=True, index=True)
+    contents = db.Column(db.Text, nullable=False)
+    picked_up_at = db.Column(db.DateTime, nullable=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    revision = db.Column(db.Integer, nullable=False, default=1)
+
+    __mapper_args__ = {"version_id_col": revision}
+
+
 class MarketplaceReturnMovement(db.Model):
     """Одна складская операция с возвратом для истории и обмена с 1С.
 
