@@ -602,12 +602,6 @@ def index():
             MarketplaceReturn.product_barcode.ilike(like),
         ))
     rows = query.order_by(MarketplaceReturn.expires_at.asc(), MarketplaceReturn.id.desc()).limit(1000).all()
-    stock_rows = (
-        MarketplaceReturn.query.join(Warehouse, MarketplaceReturn.current_warehouse_id == Warehouse.id)
-        .filter(Warehouse.code == "RETURN_PVZ", MarketplaceReturn.decision.is_(None), recent_return)
-        .order_by(MarketplaceReturn.updated_at.desc(), MarketplaceReturn.id.desc())
-        .limit(1000).all()
-    )
     syncs = {}
     for name in ("wb", "ozon"):
         syncs[name] = MarketplaceReturnSync.query.filter_by(marketplace=name).order_by(
@@ -621,7 +615,7 @@ def index():
             session["marketplace_returns_purge_token"] = purge_token
     return render_template(
         "marketplace_returns/index.html", rows=rows, state=state,
-        selected_marketplace=marketplace, q=q, syncs=syncs, stock_rows=stock_rows,
+        selected_marketplace=marketplace, q=q, syncs=syncs,
         purge_token=purge_token, sync_start=RETURNS_SYNC_START,
     )
 

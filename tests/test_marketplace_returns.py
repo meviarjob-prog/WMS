@@ -338,13 +338,13 @@ def test_return_export_uses_loaded_ozon_article_catalog(db):
     assert payload["lines"][0]["name"] == "Наша карточка Ozon"
 
 
-def test_index_shows_return_warehouse_stock(client_logged_in, db):
+def test_index_shows_picked_up_return_in_main_list(client_logged_in, db):
     item = _item()
     record = _return(item)
     client_logged_in.post(f"/marketplace-returns/{record.id}/pickup")
     response = client_logged_in.get("/marketplace-returns/")
     assert response.status_code == 200
-    assert "Остатки на складе «Возврат из ПВЗ»" in response.get_data(as_text=True)
+    assert "Остатки на складе «Возврат из ПВЗ»" not in response.get_data(as_text=True)
     assert "STICKER-1" in response.get_data(as_text=True)
 
     response = client_logged_in.post("/marketplace-returns/scan", data={"barcode": "STICKER-1"})
