@@ -2,13 +2,49 @@
 {% block title %}Обработка возврата{% endblock %}
 {% block content %}
 <h1 class="h3">Обработка возврата через ТСД</h1>
-<p class="text-muted">Сканируйте стикер возврата или штрихкод короба Ozon.</p>
+<p class="text-muted">Сканируйте стикер возврата, «Честный знак» WB или штрихкод короба Ozon.</p>
+<button type="button" class="btn btn-outline-primary mb-3" data-bs-toggle="modal"
+        data-bs-target="#wbNumberCamera">Номер WB по камере</button>
 <form id="returnScanForm" method="post" class="input-group input-group-lg mb-4" style="max-width:720px">
   <input type="hidden" name="mode" value="sticker">
   <input id="returnScan" class="form-control" name="barcode" value="{{ code }}" placeholder="Стикер возврата или код короба" autocomplete="off" autofocus required>
   <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#returnScan">📷</button>
   <button class="btn btn-primary" type="submit">Найти</button>
 </form>
+
+<div class="modal fade" id="wbNumberCamera" tabindex="-1" aria-labelledby="wbNumberTitle"
+     data-read-url="{{ url_for('marketplace_returns.read_wb_number') }}">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="h5 modal-title" id="wbNumberTitle">Номер WB по камере</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+      <div class="modal-body">
+        <p>Держите наклейку ровно. Мелкие цифры поместите в верхнюю рамку, крупные — в нижнюю.</p>
+        <div class="position-relative">
+          <video class="w-100 d-block" playsinline muted></video>
+          <div class="position-absolute pe-none" aria-hidden="true"
+               style="left:14%;top:30%;width:72%;height:40%">
+            <div class="position-absolute border border-2 border-warning"
+                 style="left:42%;right:0;top:0;height:32%"></div>
+            <div class="position-absolute border border-2 border-warning"
+                 style="left:0;right:0;top:32%;bottom:0"></div>
+          </div>
+        </div>
+        <p class="small text-muted mt-2" role="status" data-wb-camera-status></p>
+        <form method="post" action="{{ url_for('marketplace_returns.scan') }}" class="input-group">
+          <input type="hidden" name="mode" value="wb_number">
+          <input class="form-control" name="barcode" inputmode="numeric" pattern="[0-9]{8,16}"
+                 maxlength="16" autocomplete="off" placeholder="Полный номер WB"
+                 aria-label="Полный номер WB" required>
+          <button type="submit" class="btn btn-primary">Найти WB</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="{{ url_for('static', filename='js/wb_number_camera.js', v=1) }}" defer></script>
 
 {% if deferred_boxes %}
 <section class="card mb-4" style="max-width:900px" aria-labelledby="deferredBoxesTitle">
@@ -82,6 +118,7 @@
   <div class="d-flex justify-content-between"><h2 class="h5">{{ record.nomenclature.name if record.nomenclature else (record.product_name or 'Товар не сопоставлен') }}</h2><span class="badge bg-secondary">{{ record.marketplace_label() }}</span></div>
   <dl class="row mb-0">
     <dt class="col-sm-4">Штрихкод товара</dt><dd class="col-sm-8 fs-5 font-monospace">{{ record.product_barcode or 'не передан' }}</dd>
+    {% if record.sticker_code %}<dt class="col-sm-4">Стикер возврата</dt><dd class="col-sm-8 font-monospace">{{ record.sticker_code }}</dd>{% endif %}
     <dt class="col-sm-4">Размер</dt><dd class="col-sm-8">{{ record.size or '—' }}</dd>
     <dt class="col-sm-4">Заказ</dt><dd class="col-sm-8">{{ record.order_number or '—' }}</dd>
     <dt class="col-sm-4">Количество</dt><dd class="col-sm-8">{{ record.quantity|qty }} шт.</dd>

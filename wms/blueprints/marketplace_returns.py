@@ -36,6 +36,7 @@ from ..utils.wb_api import (
 )
 from ..utils.numbering import next_number
 from ..utils.timezone import to_moscow
+from ..utils.wb_sticker_ocr import InvalidFrame, MAX_FRAME_BYTES, OcrUnavailable, read_wb_sticker
 from .integration_ozon import get_ozon_credentials
 from .integration_wb import get_wb_token
 
@@ -741,6 +742,65 @@ def _find_by_scan(code, unidentified=False):
     return query.order_by(sticker_match.desc(), MarketplaceReturn.id.desc()).first()
 
 
+def _wb_numeric_returns(code):
+    if not re.fullmatch(r"[0-9]{8,16}", code):
+        return []
+    return MarketplaceReturn.query.filter_by(
+        marketplace="wb", sticker_code=code, is_active=True, decision=None,
+    ).filter(MarketplaceReturn.picked_up_at.isnot(None)).limit(2).all()
+
+
+def _gs1_unit_key(code):
+    """GTIN и серийный номер, без служебного префикса сканера и группы проверки."""
+    code = _str(code).removeprefix("]d2").lstrip("\x1d")
+    if code.startswith("(01)"):
+        match = re.fullmatch(r"\(01\)([0-9]{14})\(21\)([!-~]{1,20}?)(?:\([0-9]{2,4}\).*)?", code)
+    else:
+        match = re.fullmatch(r"01([0-9]{14})21([!-~]{1,20})", code.split("\x1d", 1)[0])
+    return match.groups() if match else None
+
+
+def _wb_marked_returns(key):
+    # GTIN позволяет отобрать кандидатов и для уже загруженных возвратов.
+    # Серийный номер сравниваем целиком с учётом регистра после разбора JSON.
+    candidates = MarketplaceReturn.query.filter(
+        MarketplaceReturn.marketplace == "wb",
+        MarketplaceReturn.is_active.is_(True),
+        MarketplaceReturn.decision.is_(None),
+        MarketplaceReturn.picked_up_at.isnot(None),
+        MarketplaceReturn.raw_payload.contains(key[0]),
+    )
+    matches = []
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate.raw_payload)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(data, dict) and _gs1_unit_key(data.get("kiz")) == key:
+            matches.append(candidate)
+            if len(matches) == 2:
+                break
+    return matches
+
+
+@bp.route("/scan/wb-number", methods=["POST"])
+def read_wb_number():
+    if request.mimetype != "image/jpeg":
+        abort(415)
+    if request.content_length is not None and request.content_length > MAX_FRAME_BYTES:
+        abort(413)
+    try:
+        reading = read_wb_sticker(request.stream.read(MAX_FRAME_BYTES + 1))
+    except InvalidFrame as exc:
+        return jsonify(error=str(exc)), 400
+    except OcrUnavailable as exc:
+        return jsonify(error=str(exc)), 503
+    if reading is None:
+        return jsonify(number="", auto_open=False)
+    matches = _wb_numeric_returns(reading.number)
+    return jsonify(number=reading.number, auto_open=reading.reliable and len(matches) == 1)
+
+
 @bp.route("/scan", methods=["GET", "POST"])
 def scan():
     record = None
@@ -756,10 +816,29 @@ def scan():
         selected_source_id = request.form.get("source_warehouse_id", type=int)
         if mode == "sticker" and re.fullmatch(r"bx[0-9]+", code, re.IGNORECASE):
             return _open_return_box(code)
-        record = _find_by_scan(code, unidentified=mode == "unidentified")
+        if mode == "wb_number":
+            matches = _wb_numeric_returns(code)
+            if len(matches) == 1:
+                record = matches[0]
+            else:
+                flash("В актуальных возвратах WB нет единственной записи с таким номером. "
+                      "Проверьте полный номер стикера.", "warning")
+        else:
+            unit_key = _gs1_unit_key(code) if mode == "sticker" else None
+            matches = _wb_marked_returns(unit_key) if unit_key else []
+            if matches:
+                ozon_match = MarketplaceReturn.query.filter_by(
+                    marketplace="ozon", sticker_code=code, is_active=True, decision=None,
+                ).first()
+                if len(matches) != 1 or ozon_match is not None:
+                    flash("По коду маркировки найдено несколько возвратов. Используйте номер стикера.", "warning")
+                    return redirect(url_for("marketplace_returns.scan"))
+                record = matches[0]
+            else:
+                record = _find_by_scan(code, unidentified=mode == "unidentified")
         if record is None and mode == "sticker" and re.fullmatch(r"[0-9]{15,24}", code):
             return _open_return_box(code)
-        if record is None:
+        if record is None and mode != "wb_number":
             processed_query = MarketplaceReturn.query.filter(
                 MarketplaceReturn.decision.isnot(None),
                 or_(

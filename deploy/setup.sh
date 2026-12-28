@@ -101,6 +101,7 @@ echo "==> Устанавливаю системные пакеты..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y python3 python3-venv python3-pip git nginx certbot python3-certbot-nginx python3-certbot-dns-cloudflare ufw curl
+apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
 
 echo "==> Определяю публичный IP сервера..."
 PUBLIC_IP="$(curl -fsSL https://api.ipify.org || curl -fsSL https://ifconfig.me)"

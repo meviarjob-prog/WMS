@@ -1,8 +1,11 @@
 from datetime import datetime
+import io
+import json
 import re
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 
 from wms.blueprints.integration_1c import _marketplace_return_movement_payload
 from wms.blueprints.marketplace_returns import (
@@ -22,6 +25,7 @@ from wms.models import (
 )
 from wms.utils.wb_api import fetch_wb_returns_at_pickup_points
 from wms.utils.ozon_api import fetch_returns_at_pickup_points
+from wms.utils.wb_sticker_ocr import StickerReading
 
 
 @pytest.fixture
@@ -393,6 +397,62 @@ def test_pickup_rejects_return_no_longer_at_pickup_point(client_logged_in, db):
     db.session.refresh(record)
     assert record.picked_up_at is None
     assert MarketplaceReturnMovement.query.filter_by(return_id=record.id).count() == 0
+
+
+@patch("wms.utils.wb_sticker_ocr.subprocess.run")
+def test_wb_camera_joins_two_printed_parts_and_finds_exact_sticker(ocr, client_logged_in, db):
+    wb_return = _return(_item())
+    wb_return.sticker_code = "57767306703"
+    wb_return.picked_up_at = datetime.utcnow()
+    db.session.add(MarketplaceReturn(
+        marketplace="ozon", external_id="same-sticker-ozon", sticker_code=wb_return.sticker_code,
+        picked_up_at=datetime.utcnow(),
+    ))
+    db.session.commit()
+    frame = io.BytesIO()
+    Image.new("RGB", (329, 192), "white").save(frame, "JPEG")
+
+    def tsv(number, confidence):
+        return type("OCR", (), {
+            "stdout": f"level\tconf\ttext\n5\t{confidence}\t{number}\n".encode(),
+        })()
+
+    address = "/marketplace-returns/scan/wb-number"
+    ocr.side_effect = [tsv("5776730", 95), tsv("6703", 76)]
+    response = client_logged_in.post(address, data=frame.getvalue(), content_type="image/jpeg")
+    assert response.get_json() == {"number": "57767306703", "auto_open": True}
+    ocr.side_effect = [tsv("5776730", 95), tsv("6703", 55)]
+    response = client_logged_in.post(address, data=frame.getvalue(), content_type="image/jpeg")
+    assert response.get_json() == {"number": "57767306703", "auto_open": False}
+    matched = client_logged_in.post(
+        "/marketplace-returns/scan", data={"mode": "wb_number", "barcode": wb_return.sticker_code},
+    ).get_data(as_text=True)
+    assert f"/marketplace-returns/{wb_return.id}/decision" in matched
+    assert client_logged_in.post(address, data=b"not a jpeg", content_type="image/jpeg").status_code == 400
+
+
+def test_wb_scan_checks_mark_serial_and_rejects_ambiguous_match(client_logged_in, db):
+    gtin = "04640580747924"
+    mark = f"01{gtin}21SerIaL123"
+    wb_return = _return(_item())
+    wb_return.picked_up_at = datetime.utcnow()
+    wb_return.raw_payload = json.dumps({"kiz": mark})
+    db.session.commit()
+    url = "/marketplace-returns/scan"
+
+    def scan(value):
+        return client_logged_in.post(url, data={"barcode": value}, follow_redirects=True).get_data(as_text=True)
+
+    action = f"/marketplace-returns/{wb_return.id}/decision"
+    assert action in scan(f"]d2{mark}\x1d93validate")
+    assert action in scan(f"(01){gtin}(21)SerIaL123(93)validate")
+    assert action not in scan(f"01{gtin}21serial123")
+    db.session.add(MarketplaceReturn(
+        marketplace="wb", external_id="another-return-same-mark", sticker_code="OTHER",
+        picked_up_at=datetime.utcnow(), raw_payload=wb_return.raw_payload,
+    ))
+    db.session.commit()
+    assert "По коду маркировки найдено несколько возвратов" in scan(mark)
 
 
 def test_return_movements_are_not_exported_before_document_completion(client_logged_in, db):
