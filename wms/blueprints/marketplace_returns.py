@@ -341,6 +341,7 @@ def _ozon_normalized(row):
         row.get("return_label_barcode")
         or row.get("returnLabelBarcode")
         or row.get("return_barcode")
+        or logistic.get("barcode")
         or row.get("return_sticker")
         or row.get("returnSticker")
         or return_label.get("barcode")
@@ -353,7 +354,6 @@ def _ozon_normalized(row):
         or exemplar.get("barcode")
         or exemplar.get("id")
         or row.get("tracking_number")
-        or logistic.get("barcode")
     )
     barcode = _str(
         product.get("barcode") or row.get("product_barcode") or exemplar.get("product_barcode")
@@ -706,11 +706,12 @@ def pickup(return_id):
 
 
 def _find_by_scan(code, unidentified=False):
+    sticker_match = func.lower(MarketplaceReturn.sticker_code) == code.lower()
     query = MarketplaceReturn.query.filter(
         MarketplaceReturn.is_active.is_(True),
         MarketplaceReturn.decision.is_(None),
         or_(
-            MarketplaceReturn.sticker_code == code,
+            sticker_match,
             MarketplaceReturn.tracking_number == code,
             MarketplaceReturn.external_id == code,
             MarketplaceReturn.posting_number == code,
@@ -730,7 +731,7 @@ def _find_by_scan(code, unidentified=False):
         query = query.filter(
             MarketplaceReturn.sticker_code.isnot(None), MarketplaceReturn.sticker_code != ""
         )
-    return query.order_by(MarketplaceReturn.id.desc()).first()
+    return query.order_by(sticker_match.desc(), MarketplaceReturn.id.desc()).first()
 
 
 @bp.route("/scan", methods=["GET", "POST"])
@@ -751,7 +752,7 @@ def scan():
             processed_query = MarketplaceReturn.query.filter(
                 MarketplaceReturn.decision.isnot(None),
                 or_(
-                    MarketplaceReturn.sticker_code == code,
+                    func.lower(MarketplaceReturn.sticker_code) == code.lower(),
                     MarketplaceReturn.tracking_number == code,
                     MarketplaceReturn.external_id == code,
                     MarketplaceReturn.posting_number == code,
