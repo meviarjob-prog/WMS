@@ -420,9 +420,9 @@ def test_return_movements_are_not_exported_before_document_completion(client_log
 
 
 @pytest.mark.parametrize("marketplace", ["wb", "ozon"])
-def test_received_returns_are_grouped_and_exported_only_after_completion(client_logged_in, db, marketplace):
+def test_received_returns_are_grouped_and_exported_only_after_completion(app, client_logged_in, db, marketplace):
     item = _item()
-    dates = ("2026-12-26T23:59:59+03:00", "2026-12-27T00:00:00+03:00",
+    dates = ("2026-12-24T23:59:59+03:00", "2026-12-25T00:00:00+03:00",
              "2026-12-28T10:00:00+03:00", None)
     if marketplace == "wb":
         rows = [
@@ -449,12 +449,19 @@ def test_received_returns_are_grouped_and_exported_only_after_completion(client_
     client_logged_in.get("/marketplace-returns/")
     with client_logged_in.session_transaction() as session:
         token = session["marketplace_returns_purge_token"]
-    period = {"date_from": "2026-12-27", "date_to": "2026-12-27", "purge_token": token}
+    period = {"date_from": "2026-12-25", "date_to": "2026-12-25", "purge_token": token}
     assert client_logged_in.post("/marketplace-returns/purge", data=period).status_code == 302
     assert [record.sticker_code for record in MarketplaceReturn.query.all()] == ["MP-2"]
     assert MarketplaceReturnMovement.query.count() == 1
     assert _upsert_rows(marketplace, rows, normalizer, received_since=_RETURNS_CUTOFF_UTC) == (1, 1)
     db.session.commit()
+    reset = app.test_cli_runner().invoke(args=["marketplace_returns", "reset-pvz-stock"])
+    assert reset.exit_code == 0, reset.output
+    assert MarketplaceReturn.query.filter(MarketplaceReturn.current_warehouse_id.isnot(None)).count() == 0
+    assert MarketplaceReturn.query.filter_by(is_active=True).count() == 0
+    assert _upsert_rows(marketplace, rows, normalizer, received_since=_RETURNS_CUTOFF_UTC) == (0, 2)
+    db.session.commit()
+    assert MarketplaceReturnMovement.query.filter_by(operation="pickup").count() == 2
     records = MarketplaceReturn.query.all()
 
     headers = {"X-1C-Token": "return-test-token"}

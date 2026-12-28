@@ -38,7 +38,7 @@ bp = Blueprint("marketplace_returns", __name__)
 
 # Не запрашиваем многолетнюю историю маркетплейсов: она перегружает API и
 # приводит к 504 на прокси. Рабочая история возвратов начинается с этой даты.
-RETURNS_SYNC_START = date(2026, 12, 27)
+RETURNS_SYNC_START = date(2026, 12, 25)
 _MOSCOW_TZ = timezone(timedelta(hours=3))
 
 
@@ -434,16 +434,17 @@ def _upsert_rows(marketplace, rows, normalizer, *, received_since=None):
             if warehouse is None:
                 ensure_return_warehouses()
                 warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
-            if record.picked_up_at is None:
+            if record.picked_up_at is None and record.decision is None:
                 record.picked_up_at = received_at or now
                 record.current_warehouse = warehouse
-                db.session.add(MarketplaceReturnMovement(
-                    marketplace_return=record,
-                    operation="pickup",
-                    to_warehouse=warehouse,
-                    nomenclature=record.nomenclature,
-                    quantity=record.quantity,
-                ))
+                if not any(move.operation == "pickup" for move in record.movements):
+                    db.session.add(MarketplaceReturnMovement(
+                        marketplace_return=record,
+                        operation="pickup",
+                        to_warehouse=warehouse,
+                        nomenclature=record.nomenclature,
+                        quantity=record.quantity,
+                    ))
         record.is_active = record.decision is None
         record.last_seen_at = now
         record.raw_payload = json.dumps(source, ensure_ascii=False, default=str)
@@ -513,6 +514,21 @@ def sync_command():
         click.echo(json.dumps(result, ensure_ascii=False))
     if not all(item["ok"] for item in results):
         raise click.ClickException("Одна или несколько площадок не обновились")
+
+
+@bp.cli.command("reset-pvz-stock")
+def reset_pvz_stock_command():
+    """Обнулить остаток склада «Возврат из ПВЗ» перед загрузкой из API."""
+    warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
+    if warehouse is None:
+        raise click.ClickException("Склад «Возврат из ПВЗ» не найден")
+    count = MarketplaceReturn.query.filter_by(current_warehouse_id=warehouse.id).update({
+        MarketplaceReturn.current_warehouse_id: None,
+        MarketplaceReturn.picked_up_at: None,
+        MarketplaceReturn.is_active: False,
+    })
+    db.session.commit()
+    click.echo(f"Снято со склада «Возврат из ПВЗ»: {count}")
 
 
 @bp.cli.command("purge-before")
