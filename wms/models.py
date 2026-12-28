@@ -546,17 +546,6 @@ class MarketplaceReturn(db.Model):
         return "Ожидает забора из ПВЗ"
 
 
-class WbReturnStickerAlias(db.Model):
-    """QR с наклейки WB, сверенный с числовым стикером в отчёте."""
-
-    __tablename__ = "wb_return_sticker_aliases"
-
-    qr_code = db.Column(db.String(80), primary_key=True)
-    external_id = db.Column(db.String(160), nullable=False, index=True)
-    created_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
-    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-
-
 class OzonReturnBox(db.Model):
     """Состав короба из отчёта Ozon и результаты поштучной сортировки."""
 

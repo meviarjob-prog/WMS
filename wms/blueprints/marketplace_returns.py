@@ -27,7 +27,6 @@ from ..models import (
     OzonReturnBox,
     UnplacedStock,
     Warehouse,
-    WbReturnStickerAlias,
 )
 from ..utils.ozon_api import OzonApiError, fetch_returns_at_pickup_points, find_removal_boxes
 from ..utils.wb_api import (
@@ -746,24 +745,15 @@ def _find_by_scan(code, unidentified=False):
 def scan():
     record = None
     processed_record = None
-    wb_link_code = None
     selected_source_id = request.args.get("source_warehouse_id", type=int)
     mode = request.args.get("mode", "sticker")
     if mode not in ("sticker", "unidentified"):
         mode = "sticker"
     code = request.args.get("barcode", "").strip()
-    if request.method == "GET" and mode == "sticker" and _is_wb_qr(code):
-        alias = db.session.get(WbReturnStickerAlias, code)
-        if alias is None:
-            wb_link_code = code
-        else:
-            record, processed_record = _resolve_wb_qr(alias)
     if request.method == "POST":
         code = request.form.get("barcode", "").strip()
         mode = request.form.get("mode", mode)
         selected_source_id = request.form.get("source_warehouse_id", type=int)
-        if mode == "sticker" and _is_wb_qr(code):
-            return redirect(url_for("marketplace_returns.scan", barcode=code))
         if mode == "sticker" and re.fullmatch(r"bx[0-9]+", code, re.IGNORECASE):
             return _open_return_box(code)
         record = _find_by_scan(code, unidentified=mode == "unidentified")
@@ -811,89 +801,7 @@ def scan():
         processed_record=processed_record, mode=mode, source_warehouses=source_warehouses,
         selected_source_id=selected_source_id,
         deferred_boxes=deferred_boxes,
-        wb_link_code=wb_link_code,
     )
-
-
-def _is_wb_qr(code):
-    return bool(re.fullmatch(r"[*!][A-Za-z0-9_-]{5,64}", code))
-
-
-def _wb_return_ready(record):
-    return bool(record and record.is_active and record.picked_up_at and record.decision is None)
-
-
-def _resolve_wb_qr(alias):
-    record = MarketplaceReturn.query.filter_by(marketplace="wb", external_id=alias.external_id).first()
-    if _wb_return_ready(record):
-        return record, None
-    if record and record.decision:
-        flash("Этот возврат уже обработан.", "warning")
-        return None, record
-    flash("Связанный возврат WB сейчас отсутствует в актуальном списке.", "warning")
-    return None, None
-
-
-def _wb_qr_serializer():
-    return URLSafeTimedSerializer(current_app.secret_key, salt="wb-return-qr")
-
-
-@bp.route("/wb-qr", methods=["POST"])
-def wb_qr_lookup():
-    code = request.form.get("qr_code", "").strip()
-    if not _is_wb_qr(code):
-        abort(400)
-    if db.session.get(WbReturnStickerAlias, code) is not None:
-        return redirect(url_for("marketplace_returns.scan", barcode=code))
-    sticker = "".join(request.form.get("sticker", "").split())
-    matches = []
-    if re.fullmatch(r"[0-9]{8,24}", sticker):
-        matches = MarketplaceReturn.query.filter_by(
-            marketplace="wb", sticker_code=sticker, is_active=True, decision=None,
-        ).filter(MarketplaceReturn.picked_up_at.isnot(None)).limit(2).all()
-    if len(matches) != 1:
-        flash(
-            "В актуальных возвратах WB нет единственной записи с таким номером. "
-            "Проверьте полный номер стикера.",
-            "warning",
-        )
-        return redirect(url_for("marketplace_returns.scan", barcode=code))
-    record = matches[0]
-    token = _wb_qr_serializer().dumps({
-        "user": current_user.id, "code": code, "return_id": record.id, "sticker": sticker,
-    })
-    return render_template("marketplace_returns/wb_qr_confirm.html", code=code, record=record, token=token)
-
-
-@bp.route("/wb-qr/confirm", methods=["POST"])
-def wb_qr_confirm():
-    try:
-        data = _wb_qr_serializer().loads(request.form.get("token", ""), max_age=600)
-    except BadData:
-        flash("Подтверждение устарело. Повторите сканирование QR.", "warning")
-        return redirect(url_for("marketplace_returns.scan"))
-    if data["user"] != current_user.id:
-        abort(403)
-    record = db.session.get(MarketplaceReturn, data["return_id"])
-    code = data["code"]
-    if not _wb_return_ready(record) or record.marketplace != "wb" or record.sticker_code != data["sticker"]:
-        flash("Возврат больше недоступен для привязки.", "warning")
-        return redirect(url_for("marketplace_returns.scan", barcode=code))
-    alias = db.session.get(WbReturnStickerAlias, code)
-    if alias is None:
-        db.session.add(WbReturnStickerAlias(
-            qr_code=code, external_id=record.external_id, created_by_id=current_user.id,
-        ))
-        try:
-            db.session.commit()
-        except IntegrityError:
-            db.session.rollback()
-            alias = db.session.get(WbReturnStickerAlias, code)
-    if alias is not None and alias.external_id != record.external_id:
-        flash("QR уже связан с другим возвратом WB. Проверьте наклейку.", "danger")
-        return redirect(url_for("marketplace_returns.scan"))
-    flash("QR сохранён для этого возврата WB.", "success")
-    return redirect(url_for("marketplace_returns.scan", barcode=code))
 
 
 @bp.route("/<int:return_id>/decision", methods=["POST"])
