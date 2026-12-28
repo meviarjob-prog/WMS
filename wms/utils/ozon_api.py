@@ -300,7 +300,7 @@ def fetch_postings(client_id, api_key, days_back=30):
     return result
 
 
-def fetch_returns_at_pickup_points(client_id, api_key, days_back=180):
+def fetch_returns_at_pickup_points(client_id, api_key, days_back=180, *, since=None):
     """Возвраты FBO/FBS, которые Ozon уже отметил как полученные продавцом.
 
     Ozon называет этот визуальный статус ``ReceivedBySeller``. Период
@@ -312,7 +312,7 @@ def fetch_returns_at_pickup_points(client_id, api_key, days_back=180):
     body = {
         "filter": {
             "visual_status_change_moment": {
-                "time_from": utc_iso(now - timedelta(days=days_back)),
+                "time_from": utc_iso(since if since is not None else now - timedelta(days=days_back)),
                 "time_to": utc_iso(now + timedelta(days=1)),
             },
             # В рабочий список WMS должны попадать только возвраты из вкладки

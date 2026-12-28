@@ -4,12 +4,15 @@ from unittest.mock import patch
 import pytest
 
 from wms.blueprints.integration_1c import _marketplace_return_movement_payload
-from wms.blueprints.marketplace_returns import _ozon_normalized, _upsert_rows, _wb_normalized
+from wms.blueprints.marketplace_returns import (
+    _RETURNS_CUTOFF_UTC, _ozon_normalized, _upsert_rows, _wb_normalized,
+)
 from wms.extensions import db
 from wms.models import (
     AppSetting,
     MarketplaceReturn,
     MarketplaceReturnMovement,
+    MovementDocument,
     Nomenclature,
     OzonArticleMapping,
     UnplacedStock,
@@ -414,6 +417,55 @@ def test_return_movements_are_not_exported_before_document_completion(client_log
     assert payload["movements"] == []
     db.session.refresh(movement)
     assert movement.synced_to_1c_at is None
+
+
+@pytest.mark.parametrize("marketplace", ["wb", "ozon"])
+def test_received_returns_are_grouped_and_exported_only_after_completion(client_logged_in, db, marketplace):
+    item = _item()
+    dates = ("2026-12-25T23:59:59+03:00", "2026-12-26T00:00:00+03:00",
+             "2026-12-26T10:00:00+03:00", None)
+    if marketplace == "wb":
+        rows = [
+            {"stickerId": f"MP-{i}", "returnStatus": "Выдано", "completedDt": date,
+             "sku": item.barcode, "readyToReturnDt": "2026-12-20"}
+            for i, date in enumerate(dates)
+        ]
+        normalizer = _wb_normalized
+    else:
+        rows = [
+            {"id": f"MP-{i}", "visual_status": "ReceivedBySeller",
+             "visual_status_change_moment": date, "product": {"barcode": item.barcode}}
+            for i, date in enumerate(dates)
+        ]
+        normalizer = _ozon_normalized
+
+    assert _upsert_rows(marketplace, rows, normalizer, received_since=_RETURNS_CUTOFF_UTC) == (2, 0)
+    db.session.add(AppSetting(key="api_1c_token", value="return-test-token"))
+    db.session.commit()
+    assert MovementDocument.query.count() == 0
+    records = MarketplaceReturn.query.order_by(MarketplaceReturn.id).all()
+    assert [record.sticker_code for record in records] == ["MP-1", "MP-2"]
+    assert records[0].picked_up_at == _RETURNS_CUTOFF_UTC
+
+    headers = {"X-1C-Token": "return-test-token"}
+    export_url = "/integrations/1c/api/export"
+    assert client_logged_in.get(export_url, headers=headers).get_json()["marketplace_return_movements"] == []
+    for record in records:
+        response = client_logged_in.post(
+            f"/marketplace-returns/{record.id}/decision", data={"decision": "charity"}
+        )
+        assert response.status_code == 302
+    document = MovementDocument.query.one()
+    assert document.status == "draft"
+    assert client_logged_in.get(export_url, headers=headers).get_json()["movements"] == []
+
+    client_logged_in.post(f"/movement/{document.id}/complete")
+    payload = client_logged_in.get(export_url, headers=headers).get_json()
+    assert payload["marketplace_return_movements"] == []
+    exported, = payload["movements"]
+    assert exported["id"] == document.id
+    assert "Возврат из ПВЗ" in exported["comment"]
+    assert [line["barcode"] for line in exported["lines"]] == [item.barcode, item.barcode]
 
 
 def test_sale_decision_credits_only_selected_regular_warehouse(client_logged_in, db):

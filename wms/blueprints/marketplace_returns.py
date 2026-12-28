@@ -36,7 +36,11 @@ bp = Blueprint("marketplace_returns", __name__)
 
 # Не запрашиваем многолетнюю историю маркетплейсов: она перегружает API и
 # приводит к 504 на прокси. Рабочая история возвратов начинается с этой даты.
-RETURNS_SYNC_START = date(2026, 12, 25)
+RETURNS_SYNC_START = date(2026, 12, 26)
+_MOSCOW_TZ = timezone(timedelta(hours=3))
+_RETURNS_CUTOFF_UTC = datetime.combine(
+    RETURNS_SYNC_START, datetime.min.time(), tzinfo=_MOSCOW_TZ
+).astimezone(timezone.utc).replace(tzinfo=None)
 
 RETURN_WAREHOUSES = {
     "RETURN_PVZ": "Возврат из ПВЗ",
@@ -178,13 +182,15 @@ def _decision_destination(decision):
     return _warehouse_for_return("RETURN_DEFECT", "Брак")
 
 
-def _dt(value):
+def _dt(value, default_tz=None):
     if not value:
         return None
     text = str(value).strip()
     for candidate in (text, text.replace("Z", "+00:00")):
         try:
             parsed = datetime.fromisoformat(candidate)
+            if parsed.tzinfo is None and default_tz is not None:
+                parsed = parsed.replace(tzinfo=default_tz)
             if parsed.tzinfo is not None:
                 parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
             return parsed
@@ -270,7 +276,10 @@ def _wb_normalized(row):
         "pickup_point": _str(row.get("dstOfficeAddress")),
         "available_at": _dt(row.get("readyToReturnDt")),
         "expires_at": _dt(row.get("expiredDt")),
-        "source_updated_at": _dt(row.get("completedDt") or row.get("readyToReturnDt")),
+        "source_updated_at": (
+            _dt(row.get("completedDt"), default_tz=_MOSCOW_TZ)
+            if received else _dt(row.get("readyToReturnDt"))
+        ),
         "nomenclature": _find_nomenclature(
             barcode, product_name=_str(row.get("subjectName")), size=_str(row.get("techSize"))
         ),
@@ -299,6 +308,10 @@ def _ozon_visual_status(row):
 
 
 def _ozon_normalized(row):
+    visual = row.get("visual")
+    status_changed_at = _dt(row.get("visual_status_change_moment"))
+    if status_changed_at is None and isinstance(visual, dict):
+        status_changed_at = _dt(visual.get("change_moment"))
     product = row.get("product") or {}
     exemplars = row.get("exemplars") or []
     exemplar = exemplars[0] if exemplars else {}
@@ -368,12 +381,7 @@ def _ozon_normalized(row):
             or logistic.get("return_date") or row.get("created_at")
         ),
         "expires_at": _dt(row.get("expiration_date") or row.get("giveout_expiration_date")),
-        "source_updated_at": _dt(
-            row.get("visual_status_change_moment")
-            or (row.get("visual") or {}).get("change_moment")
-            if isinstance(row.get("visual"), dict)
-            else row.get("updated_at")
-        ),
+        "source_updated_at": status_changed_at,
         "nomenclature": _find_nomenclature(
             barcode, offer_id,
             product_name=_str(product.get("name") or row.get("product_name")),
@@ -382,14 +390,20 @@ def _ozon_normalized(row):
     }
 
 
-def _upsert_rows(marketplace, rows, normalizer):
+def _upsert_rows(marketplace, rows, normalizer, *, received_since=None):
     now = datetime.utcnow()
     created = updated = 0
-    seen = set()
     for source in rows:
         data = normalizer(source)
+        received = data.get("status_code") == {
+            "wb": "received", "ozon": "ReceivedBySeller",
+        }[marketplace]
+        received_at = data.get("source_updated_at")
+        if received_since is not None and (
+            not received or received_at is None or received_at < received_since
+        ):
+            continue
         external_id = data.pop("external_id")
-        seen.add(external_id)
         record = MarketplaceReturn.query.filter_by(
             marketplace=marketplace, external_id=external_id
         ).first()
@@ -407,16 +421,13 @@ def _upsert_rows(marketplace, rows, normalizer):
         # подтверждённый факт получения возврата продавцом, поэтому сразу
         # зачисляем его на служебный склад возвратов — ручная кнопка забора из
         # ПВЗ для таких строк не нужна.
-        if (
-            (marketplace == "ozon" and data.get("status_code") == "ReceivedBySeller")
-            or (marketplace == "wb" and data.get("status_code") == "received")
-        ):
+        if received:
             warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
             if warehouse is None:
                 ensure_return_warehouses()
                 warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").first()
             if record.picked_up_at is None:
-                record.picked_up_at = now
+                record.picked_up_at = received_at or now
                 record.current_warehouse = warehouse
                 db.session.add(MarketplaceReturnMovement(
                     marketplace_return=record,
@@ -438,6 +449,9 @@ def _upsert_rows(marketplace, rows, normalizer):
 
 
 def _sync_one(marketplace):
+    today = datetime.now(_MOSCOW_TZ).date()
+    if today < RETURNS_SYNC_START:
+        return {"ok": True, "marketplace": marketplace, "received": 0, "created": 0}
     log = MarketplaceReturnSync(marketplace=marketplace)
     db.session.add(log)
     db.session.commit()
@@ -446,28 +460,29 @@ def _sync_one(marketplace):
             token = get_wb_token()
             if not token:
                 raise WbApiError("токен WB API не настроен")
-            today = date.today()
-            start_date = max(RETURNS_SYNC_START, today - timedelta(days=365))
             rows = fetch_wb_returns_at_pickup_points(
-                token, start_date.isoformat(), (today + timedelta(days=1)).isoformat()
+                token, RETURNS_SYNC_START.isoformat(), today.isoformat()
             )
-            created, updated = _upsert_rows("wb", rows, _wb_normalized)
+            normalizer = _wb_normalized
         elif marketplace == "ozon":
             client_id, api_key = get_ozon_credentials()
             if not client_id or not api_key:
                 raise OzonApiError("Client-Id или Api-Key Ozon не настроены")
-            today = date.today()
-            days_back = max(1, (today - RETURNS_SYNC_START).days + 1)
-            rows = fetch_returns_at_pickup_points(client_id, api_key, days_back=days_back)
-            created, updated = _upsert_rows("ozon", rows, _ozon_normalized)
+            rows = fetch_returns_at_pickup_points(
+                client_id, api_key, since=_RETURNS_CUTOFF_UTC.replace(tzinfo=timezone.utc)
+            )
+            normalizer = _ozon_normalized
         else:
             raise ValueError(f"Неизвестный маркетплейс: {marketplace}")
-        log.received_count = len(rows)
+        created, updated = _upsert_rows(
+            marketplace, rows, normalizer, received_since=_RETURNS_CUTOFF_UTC
+        )
+        log.received_count = created + updated
         log.created_count = created
         log.updated_count = updated
         log.finished_at = datetime.utcnow()
         db.session.commit()
-        return {"ok": True, "marketplace": marketplace, "received": len(rows), "created": created}
+        return {"ok": True, "marketplace": marketplace, "received": created + updated, "created": created}
     except Exception as exc:
         db.session.rollback()
         log = db.session.get(MarketplaceReturnSync, log.id)
@@ -524,8 +539,9 @@ def index():
     # Рабочий раздел показывает только возвраты, которые уже фактически
     # забрали из ПВЗ. Строки «в пути/готов к выдаче/ожидает забора» могут
     # оставаться в истории синхронизации, но не попадают в этот список.
-    cutoff = datetime.combine(RETURNS_SYNC_START, datetime.min.time())
-    recent_return = func.coalesce(MarketplaceReturn.source_updated_at, MarketplaceReturn.first_seen_at) >= cutoff
+    recent_return = func.coalesce(
+        MarketplaceReturn.source_updated_at, MarketplaceReturn.picked_up_at
+    ) >= _RETURNS_CUTOFF_UTC
     query = MarketplaceReturn.query.filter(
         MarketplaceReturn.picked_up_at.isnot(None), recent_return
     )
