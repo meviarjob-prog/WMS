@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Возврат по коробу Ozon{% endblock %}
+{% block content %}
+<a href="{{ url_for('marketplace_returns.scan') }}">К обработке стикеров</a>
+<h1 class="h3 mt-2">Возврат по коробу Ozon</h1>
+<p class="text-muted">Сканируйте штрихкод короба, например bx20290502029.</p>
+<form method="post" class="input-group input-group-lg mb-3" style="max-width:720px">
+  <input id="ozonBoxScan" class="form-control" name="barcode" value="{{ code }}"
+         placeholder="Штрихкод короба" aria-label="Штрихкод короба"
+         autocomplete="off" maxlength="160" autofocus required>
+  <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#ozonBoxScan" aria-label="Сканировать камерой">📷</button>
+  <button type="submit" class="btn btn-primary">Найти короб</button>
+</form>
+
+{% if rows %}
+<h2 class="h5">Короб {{ rows[0].box_id }}, заявка {{ rows[0].return_id }}</h2>
+<div class="table-responsive">
+  <table class="table table-sm">
+    <thead><tr><th>Товар</th><th>Артикул</th><th>Штрихкод</th><th>Кол-во</th><th>Статус короба</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.name }}</td><td>{{ row.offer_id }}</td><td>{{ row.barcode }}</td>
+        <td>{{ row.quantity_for_return }}</td><td>{{ row.box_state }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if token %}
+<form method="post" action="{{ url_for('marketplace_returns.box_decision') }}">
+  <input type="hidden" name="token" value="{{ token }}">
+  <p>Выберите действие для всего состава короба.</p>
+  {% for decision, label in decisions.items() %}
+  <button class="btn btn-outline-primary me-1 mb-2" name="decision" value="{{ decision }}">{{ label }}</button>
+  {% endfor %}
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -2,6 +2,7 @@
 {% block title %}Обработка возврата{% endblock %}
 {% block content %}
 <h1 class="h3">Обработка возврата через ТСД</h1>
+<a class="btn btn-outline-primary mb-3" href="{{ url_for('marketplace_returns.box_scan') }}">Возврат по коробу Ozon</a>
 <p class="text-muted">Сканируйте стикер Ozon или Wildberries. Поиск запускается автоматически после сканирования.</p>
 <form id="returnScanForm" method="post" class="input-group input-group-lg mb-4" style="max-width:720px">
   <input type="hidden" name="mode" value="sticker">

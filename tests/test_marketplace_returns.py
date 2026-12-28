@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 from unittest.mock import patch
 
 import pytest
@@ -505,6 +506,50 @@ def test_sale_decision_credits_only_selected_regular_warehouse(client_logged_in,
     assert UnplacedStock.available(sale_warehouse.id, item.id) == 1
     return_warehouse = Warehouse.query.filter_by(code="RETURN_PVZ").one()
     assert UnplacedStock.query.filter_by(warehouse_id=return_warehouse.id).count() == 0
+
+
+@patch("wms.blueprints.marketplace_returns.get_ozon_credentials", return_value=("client", "key"))
+@patch("wms.utils.ozon_api.ozon_request")
+def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_in, db):
+    item = _item()
+    box_row = {
+        "box_id": 20290502029, "return_id": 1021619, "box_barcode": "",
+        "box_state": "Получена", "name": item.name, "barcode": item.barcode,
+        "offer_id": item.sku, "quantity_for_return": 3,
+    }
+    mock_request.side_effect = [
+        {"returns_summary_report_rows": [{**box_row, "box_id": 700}], "last_id": "next"},
+        {"returns_summary_report_rows": [box_row]},
+        {"returns_summary_report_rows": []},
+    ]
+    db.session.add(AppSetting(key="api_1c_token", value="box-test-token"))
+    db.session.commit()
+    result = client_logged_in.post("/marketplace-returns/box", data={"barcode": "BX20290502029"})
+    assert result.status_code == 200
+    html = result.get_data(as_text=True)
+    assert item.name in html
+    assert mock_request.call_args_list[1].args[3]["last_id"] == "next"
+    assert MovementDocument.query.count() == 0
+    token = re.search(r'name="token" value="([^"]+)"', html).group(1)
+
+    url = "/marketplace-returns/box/decision"
+    data = {"token": token, "decision": "sale"}
+    assert client_logged_in.post(url, data=data).status_code == 302
+    assert client_logged_in.post(url, data=data).status_code == 302
+    doc = MovementDocument.query.one()
+    assert doc.from_warehouse.name == "Склад Озон"
+    assert doc.total_item_qty() == 3
+    assert UnplacedStock.available(doc.to_warehouse_id, item.id) == 3
+
+    headers = {"X-1C-Token": "box-test-token"}
+    export = "/integrations/1c/api/export"
+    assert client_logged_in.get(export, headers=headers).get_json()["movements"] == []
+    assert client_logged_in.post(f"/movement/{doc.id}/complete").status_code == 302
+    payload = client_logged_in.get(export, headers=headers).get_json()
+    assert payload["marketplace_return_movements"] == []
+    assert payload["movements"][0]["lines"] == [
+        {"barcode": item.barcode, "name": item.name, "qty": 3}
+    ]
 
 
 def test_unidentified_return_uses_manually_selected_source(client_logged_in, db):

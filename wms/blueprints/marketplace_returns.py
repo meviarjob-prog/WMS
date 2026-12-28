@@ -8,9 +8,11 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 
 import click
-from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 from flask_login import current_user
+from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
 from ..models import (
@@ -23,7 +25,7 @@ from ..models import (
     UnplacedStock,
     Warehouse,
 )
-from ..utils.ozon_api import OzonApiError, fetch_returns_at_pickup_points
+from ..utils.ozon_api import OzonApiError, fetch_returns_at_pickup_points, find_removal_boxes
 from ..utils.wb_api import (
     WbApiError,
     fetch_wb_returns_at_pickup_points,
@@ -74,6 +76,7 @@ DECISIONS = {
     "charity": "Благотворительность",
     "disposal": "Утилизация",
 }
+OZON_BOX_PREFIX = "ozon-removal:"
 
 
 def _return_document_for_route(source, destination, user):
@@ -710,6 +713,7 @@ def _find_by_scan(code, unidentified=False):
     query = MarketplaceReturn.query.filter(
         MarketplaceReturn.is_active.is_(True),
         MarketplaceReturn.decision.is_(None),
+        ~MarketplaceReturn.external_id.startswith(OZON_BOX_PREFIX),
         or_(
             sticker_match,
             MarketplaceReturn.tracking_number == code,
@@ -791,6 +795,8 @@ def scan():
 @bp.route("/<int:return_id>/decision", methods=["POST"])
 def decide(return_id):
     record = MarketplaceReturn.query.get_or_404(return_id)
+    if record.external_id.startswith(OZON_BOX_PREFIX):
+        return redirect(url_for("marketplace_returns.box_scan"))
     if record.decision:
         flash("Решение по этому возврату уже принято", "warning")
         return redirect(url_for("marketplace_returns.scan"))
@@ -851,17 +857,28 @@ def decide(return_id):
     else:
         source = _decision_source(record)
     document = _return_document_for_route(source, destination, current_user)
+    _add_return_decision(record, decision, document, request.form.get("comment", ""))
+    db.session.commit()
+    flash(
+        f"Решение сохранено: {DECISIONS[decision]}. Возврат добавлен в перемещение "
+        f"{document.number}; завершите его в разделе «Перемещения» для отправки в 1С",
+        "success",
+    )
+    return redirect(url_for("marketplace_returns.scan"))
+
+
+def _add_return_decision(record, decision, document, comment=""):
     record.decision = decision
-    record.decision_comment = request.form.get("comment", "").strip() or None
+    record.decision_comment = comment.strip() or None
     record.decided_at = datetime.utcnow()
     record.decided_by_id = current_user.id
-    record.current_warehouse = destination
+    record.current_warehouse = document.to_warehouse
     record.is_active = False
     db.session.add(MarketplaceReturnMovement(
         marketplace_return=record,
         operation=decision,
-        from_warehouse=source,
-        to_warehouse=destination,
+        from_warehouse=document.from_warehouse,
+        to_warehouse=document.to_warehouse,
         document=document,
         nomenclature=record.nomenclature,
         quantity=record.quantity,
@@ -870,12 +887,112 @@ def decide(return_id):
     # Только решение «вернуть в продажу» делает товар обычным складским
     # остатком. Служебные склады возвратов/благотворительности/утилизации
     # намеренно не связаны с UnplacedStock.
-    if decision == "sale" and record.nomenclature_id:
-        UnplacedStock.add(destination.id, record.nomenclature_id, record.quantity)
-    db.session.commit()
-    flash(
-        f"Решение сохранено: {DECISIONS[decision]}. Возврат добавлен в перемещение "
-        f"{document.number}; завершите его в разделе «Перемещения» для отправки в 1С",
-        "success",
+    if decision == "sale" and record.nomenclature is not None:
+        UnplacedStock.add(document.to_warehouse_id, record.nomenclature.id, record.quantity)
+
+
+def _box_token():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="ozon-removal-box")
+
+
+def _box_records(return_id, box_id):
+    prefix = f"{OZON_BOX_PREFIX}{return_id}:{box_id}:"
+    return MarketplaceReturn.query.filter(
+        MarketplaceReturn.marketplace == "ozon",
+        MarketplaceReturn.external_id.startswith(prefix),
     )
-    return redirect(url_for("marketplace_returns.scan"))
+
+
+@bp.route("/box", methods=["GET", "POST"])
+def box_scan():
+    code = request.form.get("barcode", "").strip()
+    rows = []
+    token = None
+    if request.method == "POST":
+        if not code or len(code) > 160:
+            abort(400)
+        today = datetime.now(_MOSCOW_TZ).date()
+        try:
+            boxes = find_removal_boxes(*get_ozon_credentials(), code, today - timedelta(days=59), today)
+        except OzonApiError as exc:
+            flash(f"Ozon: {exc}", "danger")
+        else:
+            if len(boxes) != 1:
+                flash(
+                    "По этому коду найдено несколько коробов." if boxes
+                    else "Короб не найден в отчётах Ozon за последние 60 дней.",
+                    "warning",
+                )
+            else:
+                (return_id, box_id), rows = next(iter(boxes.items()))
+                if _box_records(return_id, box_id).filter(MarketplaceReturn.decision.isnot(None)).first():
+                    flash("Этот короб уже обработан в WMS.", "warning")
+                elif not all(row.get("box_state") == "Получена" or _dt(row.get("given_out_date")) for row in rows):
+                    flash("Ozon ещё не подтвердил выдачу короба.", "warning")
+                else:
+                    token = _box_token().dumps({
+                        "user": current_user.id, "return_id": return_id, "box_id": box_id,
+                        "rows": [{key: row.get(key) for key in
+                                  ("name", "offer_id", "barcode", "quantity_for_return", "given_out_date")}
+                                 for row in rows],
+                    })
+    return render_template("marketplace_returns/box.html", code=code, rows=rows,
+                           token=token, decisions=DECISIONS)
+
+
+@bp.route("/box/decision", methods=["POST"])
+def box_decision():
+    try:
+        box = _box_token().loads(request.form.get("token", ""), max_age=600)
+    except BadData:
+        flash("Срок подтверждения истёк. Отсканируйте короб ещё раз.", "warning")
+        return redirect(url_for("marketplace_returns.box_scan"))
+    decision = request.form.get("decision", "")
+    if box["user"] != current_user.id or decision not in DECISIONS:
+        abort(400)
+    return_id, box_id = box["return_id"], box["box_id"]
+    existing = _box_records(return_id, box_id).all()
+    if any(record.decision for record in existing):
+        flash("Этот короб уже обработан в WMS.", "warning")
+        return redirect(url_for("marketplace_returns.box_scan"))
+    lines = {}
+    for row in box["rows"]:
+        barcode, offer_id = (_str(row[key]) for key in ("barcode", "offer_id"))
+        item = _find_nomenclature(barcode, offer_id)
+        qty = row["quantity_for_return"]
+        if item is None or not item.barcode or not isinstance(qty, int) or qty <= 0:
+            flash(f"Проверьте карточку товара «{row['name']}» и количество в отчёте Ozon.", "danger")
+            return redirect(url_for("marketplace_returns.box_scan"))
+        if item.id in lines:
+            _, previous_qty, previous_date = lines[item.id]
+            lines[item.id] = (item, previous_qty + qty, previous_date)
+        else:
+            lines[item.id] = (item, qty, _dt(row["given_out_date"]))
+
+    source = _warehouse_for_return("STICKER_SOURCE_OZON", "Склад Озон")
+    destination = _decision_destination(decision)
+    try:
+        document = _return_document_for_route(source, destination, current_user)
+        by_external_id = {record.external_id: record for record in existing}
+        for item, qty, picked_up_at in lines.values():
+            external_id = f"{OZON_BOX_PREFIX}{return_id}:{box_id}:{item.id}"
+            record = by_external_id.get(external_id)
+            if record is None:
+                record = MarketplaceReturn(marketplace="ozon", external_id=external_id)
+                db.session.add(record)
+            record.sticker_code = f"bx{box_id}"
+            record.order_number = return_id
+            record.nomenclature = item
+            record.product_name = item.name
+            record.product_barcode = item.barcode
+            record.quantity = qty
+            record.picked_up_at = picked_up_at or datetime.utcnow()
+            _add_return_decision(record, decision, document)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        flash("Состав короба уже сохранён другим сотрудником. Повторите поиск.", "warning")
+    else:
+        flash(f"Короб bx{box_id} добавлен в перемещение {document.number}. "
+              "Завершите его в разделе «Перемещения» для отправки в 1С.", "success")
+    return redirect(url_for("marketplace_returns.box_scan"))

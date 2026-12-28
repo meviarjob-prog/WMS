@@ -300,6 +300,40 @@ def fetch_postings(client_id, api_key, days_back=30):
     return result
 
 
+def find_removal_boxes(client_id, api_key, code, date_from, date_to):
+    """Поиск по номеру короба или штрихкоду в отчётах о вывозе FBO."""
+    deadline = time.monotonic() + 25
+    code = code.strip().casefold()
+    box_id = code[2:] if code.startswith("bx") else code
+    boxes = {}
+    for report in ("from-supply", "from-stock"):
+        cursor = ""
+        seen_cursors = set()
+        while True:
+            data = ozon_request(
+                client_id, api_key, f"/v1/removal/{report}/list",
+                {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
+                 "limit": 500, "last_id": cursor},
+                deadline=deadline, timeout=8, max_retries=2,
+            )
+            rows = data.get("returns_summary_report_rows") or []
+            if not rows:
+                break
+            for row in rows:
+                row_box_id = str(row.get("box_id") or "")
+                return_id = str(row.get("return_id") or "")
+                barcode = str(row.get("box_barcode") or "").strip().casefold()
+                if row_box_id and return_id and (row_box_id == box_id or barcode == code):
+                    boxes.setdefault((return_id, row_box_id), []).append(row)
+            cursor = data.get("last_id")
+            if not cursor:
+                break
+            if cursor in seen_cursors:
+                raise OzonApiError("Ozon повторил страницу отчёта. Повторите поиск позже.")
+            seen_cursors.add(cursor)
+    return boxes
+
+
 def fetch_returns_at_pickup_points(client_id, api_key, days_back=180, *, since=None):
     """Возвраты FBO/FBS, которые Ozon уже отметил как полученные продавцом.
 
