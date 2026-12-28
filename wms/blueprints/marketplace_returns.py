@@ -791,11 +791,16 @@ def scan():
         Warehouse.is_active.is_(True),
         ~Warehouse.code.in_(tuple(RETURN_WAREHOUSES) + tuple(RETURN_SOURCE_CODES)),
     ).order_by(Warehouse.name).all()
+    deferred_boxes = [
+        (box, _box_remaining(json.loads(box.contents)))
+        for box in OzonReturnBox.query.filter_by(finished_at=None).order_by(OzonReturnBox.id.desc())
+    ]
     return render_template(
         "marketplace_returns/scan.html", record=record, code=code,
         decisions=DECISIONS, sale_warehouses=sale_warehouses,
         processed_record=processed_record, mode=mode, source_warehouses=source_warehouses,
         selected_source_id=selected_source_id,
+        deferred_boxes=deferred_boxes,
     )
 
 
@@ -981,7 +986,7 @@ def box_detail(box_key):
         flash("Этот короб уже завершён в WMS.", "warning")
         return redirect(url_for("marketplace_returns.scan"))
     lines = json.loads(box.contents)
-    remaining = sum(line["qty"] - sum(line["counts"].values()) for line in lines)
+    remaining = _box_remaining(lines)
     matched = None
     item = None
     if request.method == "POST":
@@ -1009,6 +1014,10 @@ def box_detail(box_key):
     return render_template("marketplace_returns/box.html", box=box, lines=lines,
                            remaining=remaining, matched=matched, item=item,
                            token=token, decisions=DECISIONS)
+
+
+def _box_remaining(lines):
+    return sum(line["qty"] - sum(line["counts"].values()) for line in lines)
 
 
 @bp.route("/box/<int:box_key>/action", methods=["POST"])

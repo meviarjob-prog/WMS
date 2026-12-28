@@ -512,10 +512,11 @@ def test_sale_decision_credits_only_selected_regular_warehouse(client_logged_in,
 @patch("wms.utils.ozon_api.ozon_request")
 def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_in, db):
     item = _item()
+    db.session.add(OzonArticleMapping(barcode=item.barcode, article="OZON-BOX-OFFER"))
     box_row = {
         "box_id": 20290502029, "return_id": 1021619, "box_barcode": "",
-        "box_state": "Получена", "name": item.name, "barcode": item.barcode,
-        "offer_id": item.sku, "quantity_for_return": 3,
+        "box_state": "Получена", "name": item.name, "barcode": "",
+        "offer_id": "OZON-BOX-OFFER", "quantity_for_return": 3,
     }
     mock_request.side_effect = [
         {"returns_summary_report_rows": [{**box_row, "box_id": 700}], "last_id": "next"},
@@ -541,9 +542,10 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     data = {"token": scan_item(), "action": "sale"}
     assert client_logged_in.post(url, data=data).status_code == 302
     assert client_logged_in.post(url, data=data).status_code == 302
-    client_logged_in.get(scan_url)
-    resumed = client_logged_in.post(scan_url, data={"barcode": "bx20290502029"})
-    assert resumed.headers["Location"] == detail
+    deferred = client_logged_in.get(scan_url).get_data(as_text=True)
+    assert "Отложенные короба" in deferred
+    assert f'href="{detail}"' in deferred
+    assert "Осталось 2 шт." in deferred
     assert "Осталось отсортировать 2 шт." in client_logged_in.get(detail).get_data(as_text=True)
     assert mock_request.call_count == 2
     assert client_logged_in.post(url, data={"token": scan_item(), "action": "finish"}).status_code == 302
@@ -555,6 +557,7 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     token = re.search(r'name="token" value="([^"]+)"', html).group(1)
     finished = client_logged_in.post(url, data={"token": token, "action": "finish"})
     assert finished.headers["Location"] == scan_url
+    assert f'href="{detail}"' not in client_logged_in.get(scan_url).get_data(as_text=True)
     docs = {doc.to_warehouse.name: doc for doc in MovementDocument.query.all()}
     sale_doc = docs["Основной склад"]
     assert sale_doc.from_warehouse.name == "Склад Озон"
