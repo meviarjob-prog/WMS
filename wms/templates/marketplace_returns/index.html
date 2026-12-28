@@ -16,6 +16,26 @@
   </div>
 </div>
 
+{% if purge_token %}
+<details class="mb-3">
+  <summary class="text-danger">Очистить возвраты за период</summary>
+  <form method="post" action="{{ url_for('marketplace_returns.purge_period') }}"
+        class="d-flex flex-wrap gap-2 align-items-end mt-2"
+        onsubmit="return confirm('Удалить необработанные возвраты за выбранный период?');">
+    <input type="hidden" name="purge_token" value="{{ purge_token }}">
+    <label class="form-label mb-0">С даты
+      <input class="form-control" type="date" name="date_from" required>
+    </label>
+    <label class="form-label mb-0">По дату включительно
+      <input class="form-control" type="date" name="date_to" required>
+    </label>
+    <button type="submit" class="btn btn-outline-danger">Очистить</button>
+  </form>
+  <div class="form-text">Очистка по дате возврата. При обновлении снова загрузятся
+    возвраты, выданные с {{ sync_start.strftime('%d.%m.%Y') }}.</div>
+</details>
+{% endif %}
+
 <div class="row g-2 mb-3">
   {% for code, label in [('wb', 'Wildberries'), ('ozon', 'Ozon')] %}
   {% set s = syncs[code] %}

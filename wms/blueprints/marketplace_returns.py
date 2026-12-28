@@ -2,11 +2,13 @@
 разбраковка через ТСД без зачисления в неразмещенный остаток."""
 
 import hashlib
+import hmac
 import json
+import secrets
 from datetime import date, datetime, timedelta, timezone
 
 import click
-from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from flask_login import current_user
 from sqlalchemy import func, or_
 
@@ -36,11 +38,17 @@ bp = Blueprint("marketplace_returns", __name__)
 
 # Не запрашиваем многолетнюю историю маркетплейсов: она перегружает API и
 # приводит к 504 на прокси. Рабочая история возвратов начинается с этой даты.
-RETURNS_SYNC_START = date(2026, 12, 26)
+RETURNS_SYNC_START = date(2026, 12, 27)
 _MOSCOW_TZ = timezone(timedelta(hours=3))
-_RETURNS_CUTOFF_UTC = datetime.combine(
-    RETURNS_SYNC_START, datetime.min.time(), tzinfo=_MOSCOW_TZ
-).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _moscow_day_start_utc(day):
+    return datetime.combine(day, datetime.min.time(), tzinfo=_MOSCOW_TZ).astimezone(
+        timezone.utc
+    ).replace(tzinfo=None)
+
+
+_RETURNS_CUTOFF_UTC = _moscow_day_start_utc(RETURNS_SYNC_START)
 
 RETURN_WAREHOUSES = {
     "RETURN_PVZ": "Возврат из ПВЗ",
@@ -513,22 +521,38 @@ def sync_command():
 def purge_before_command(before):
     """Удалить старую загрузку возвратов перед повторной синхронизацией.
 
-    Удаляются записи MarketplaceReturn и связанные технические движения.
-    Документы перемещений WMS не удаляются, чтобы не потерять историю 1С.
+    Удаляются только необработанные возвраты без истории перемещений и 1С.
     """
     try:
         cutoff_date = date.fromisoformat(before)
     except ValueError as exc:
         raise click.ClickException("Дата должна быть в формате YYYY-MM-DD") from exc
-    cutoff = datetime.combine(cutoff_date, datetime.min.time())
-    records = MarketplaceReturn.query.filter(
-        func.coalesce(MarketplaceReturn.source_updated_at, MarketplaceReturn.first_seen_at) < cutoff
-    ).all()
-    count = len(records)
+    count = _purge_unprocessed_returns(cutoff_date)
+    click.echo(f"Удалено возвратов: {count}; дата отсечения: {cutoff_date.isoformat()}")
+
+
+def _purge_unprocessed_returns(before, start=None):
+    return_date = func.coalesce(
+        MarketplaceReturn.source_updated_at, MarketplaceReturn.picked_up_at,
+        MarketplaceReturn.first_seen_at,
+    )
+    protected_movement = or_(
+        MarketplaceReturnMovement.document_id.isnot(None),
+        MarketplaceReturnMovement.synced_to_1c_at.isnot(None),
+        MarketplaceReturnMovement.operation != "pickup",
+    )
+    query = MarketplaceReturn.query.filter(
+        MarketplaceReturn.decision.is_(None),
+        ~MarketplaceReturn.movements.any(protected_movement),
+        return_date < _moscow_day_start_utc(before),
+    )
+    if start is not None:
+        query = query.filter(return_date >= _moscow_day_start_utc(start))
+    records = query.all()
     for record in records:
         db.session.delete(record)
     db.session.commit()
-    click.echo(f"Удалено возвратов: {count}; дата отсечения: {cutoff_date.isoformat()}")
+    return len(records)
 
 
 @bp.route("/")
@@ -573,9 +597,16 @@ def index():
         syncs[name] = MarketplaceReturnSync.query.filter_by(marketplace=name).order_by(
             MarketplaceReturnSync.id.desc()
         ).first()
+    purge_token = None
+    if current_user.is_admin or current_user.role == "developer":
+        purge_token = session.get("marketplace_returns_purge_token")
+        if not purge_token:
+            purge_token = secrets.token_urlsafe(32)
+            session["marketplace_returns_purge_token"] = purge_token
     return render_template(
         "marketplace_returns/index.html", rows=rows, state=state,
         selected_marketplace=marketplace, q=q, syncs=syncs, stock_rows=stock_rows,
+        purge_token=purge_token, sync_start=RETURNS_SYNC_START,
     )
 
 
@@ -610,6 +641,28 @@ def manual_sync():
             )
         else:
             flash(f"{result['marketplace'].upper()}: {result['error']}", "danger")
+    return redirect(url_for("marketplace_returns.index"))
+
+
+@bp.route("/purge", methods=["POST"])
+def purge_period():
+    if not (current_user.is_admin or current_user.role == "developer"):
+        abort(403)
+    token = session.get("marketplace_returns_purge_token")
+    supplied = request.form.get("purge_token", "")
+    if not token or not hmac.compare_digest(token.encode(), supplied.encode()):
+        abort(400)
+    try:
+        start = date.fromisoformat(request.form.get("date_from", ""))
+        end = date.fromisoformat(request.form.get("date_to", ""))
+        if start > end:
+            raise ValueError
+        before = end + timedelta(days=1)
+    except (ValueError, OverflowError):
+        flash("Укажите корректные даты начала и конца периода.", "danger")
+    else:
+        count = _purge_unprocessed_returns(before, start)
+        flash(f"Удалено необработанных возвратов: {count}.", "success")
     return redirect(url_for("marketplace_returns.index"))
 
 

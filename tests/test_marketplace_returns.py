@@ -422,8 +422,8 @@ def test_return_movements_are_not_exported_before_document_completion(client_log
 @pytest.mark.parametrize("marketplace", ["wb", "ozon"])
 def test_received_returns_are_grouped_and_exported_only_after_completion(client_logged_in, db, marketplace):
     item = _item()
-    dates = ("2026-12-25T23:59:59+03:00", "2026-12-26T00:00:00+03:00",
-             "2026-12-26T10:00:00+03:00", None)
+    dates = ("2026-12-26T23:59:59+03:00", "2026-12-27T00:00:00+03:00",
+             "2026-12-28T10:00:00+03:00", None)
     if marketplace == "wb":
         rows = [
             {"stickerId": f"MP-{i}", "returnStatus": "Выдано", "completedDt": date,
@@ -446,6 +446,16 @@ def test_received_returns_are_grouped_and_exported_only_after_completion(client_
     records = MarketplaceReturn.query.order_by(MarketplaceReturn.id).all()
     assert [record.sticker_code for record in records] == ["MP-1", "MP-2"]
     assert records[0].picked_up_at == _RETURNS_CUTOFF_UTC
+    client_logged_in.get("/marketplace-returns/")
+    with client_logged_in.session_transaction() as session:
+        token = session["marketplace_returns_purge_token"]
+    period = {"date_from": "2026-12-27", "date_to": "2026-12-27", "purge_token": token}
+    assert client_logged_in.post("/marketplace-returns/purge", data=period).status_code == 302
+    assert [record.sticker_code for record in MarketplaceReturn.query.all()] == ["MP-2"]
+    assert MarketplaceReturnMovement.query.count() == 1
+    assert _upsert_rows(marketplace, rows, normalizer, received_since=_RETURNS_CUTOFF_UTC) == (1, 1)
+    db.session.commit()
+    records = MarketplaceReturn.query.all()
 
     headers = {"X-1C-Token": "return-test-token"}
     export_url = "/integrations/1c/api/export"
@@ -466,6 +476,9 @@ def test_received_returns_are_grouped_and_exported_only_after_completion(client_
     assert exported["id"] == document.id
     assert "Возврат из ПВЗ" in exported["comment"]
     assert [line["barcode"] for line in exported["lines"]] == [item.barcode, item.barcode]
+    assert client_logged_in.post("/marketplace-returns/purge", data=period).status_code == 302
+    assert MarketplaceReturn.query.count() == 2
+    assert document.marketplace_return_movements.count() == 2
 
 
 def test_sale_decision_credits_only_selected_regular_warehouse(client_logged_in, db):
