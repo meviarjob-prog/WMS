@@ -302,7 +302,7 @@ def fetch_postings(client_id, api_key, days_back=30):
 
 def find_removal_boxes(client_id, api_key, code, date_from, date_to):
     """Поиск по номеру короба или штрихкоду в отчётах о вывозе FBO."""
-    deadline = time.monotonic() + 25
+    deadline = time.monotonic() + 40
     code = code.strip().casefold()
     box_id = code[2:] if code.startswith("bx") else code
     boxes = {}
@@ -314,7 +314,7 @@ def find_removal_boxes(client_id, api_key, code, date_from, date_to):
                 client_id, api_key, f"/v1/removal/{report}/list",
                 {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
                  "limit": 500, "last_id": cursor},
-                deadline=deadline, timeout=8, max_retries=2,
+                deadline=deadline, timeout=8, max_retries=5,
             )
             rows = data.get("returns_summary_report_rows") or []
             if not rows:
@@ -331,6 +331,10 @@ def find_removal_boxes(client_id, api_key, code, date_from, date_to):
             if cursor in seen_cursors:
                 raise OzonApiError("Ozon повторил страницу отчёта. Повторите поиск позже.")
             seen_cursors.add(cursor)
+        if boxes and code.startswith("bx") and all(key[1] == box_id for key in boxes):
+            # Номер короба однозначно задан этикеткой. Второй отчёт нужен,
+            # только если короб отсутствует в первом.
+            break
     return boxes
 
 
