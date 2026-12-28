@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Короб Ozon bx{{ box.box_id }}{% endblock %}
+{% block content %}
+<h1 class="h3">Короб Ozon bx{{ box.box_id }}</h1>
+<p class="text-muted">Осталось отсортировать {{ remaining }} шт.</p>
+
+{% if remaining %}
+<form id="boxItemForm" method="post" class="input-group input-group-lg mb-3" style="max-width:720px">
+  <input id="boxItemScan" class="form-control" name="barcode" placeholder="Штрихкод товара"
+         aria-label="Штрихкод товара" autocomplete="off" maxlength="160" required
+         {% if matched is none %}autofocus{% endif %}>
+  <button type="button" class="btn btn-outline-secondary" data-camera-scan-target="#boxItemScan" aria-label="Сканировать камерой">📷</button>
+  <button type="submit" class="btn btn-primary">Найти товар</button>
+</form>
+{% endif %}
+
+{% if matched is not none %}
+<form method="post" action="{{ url_for('marketplace_returns.box_action', box_key=box.id) }}" class="mb-3">
+  <input type="hidden" name="token" value="{{ token }}">
+  <div class="mb-2"><strong>{{ item.name }}</strong> · {{ item.barcode }} · 1 шт.</div>
+  {% for action, label in decisions.items() %}
+  <button class="btn btn-outline-primary me-1 mb-2" name="action" value="{{ action }}">{{ label }}</button>
+  {% endfor %}
+</form>
+{% endif %}
+
+<div class="table-responsive">
+  <table class="table table-sm">
+    <thead><tr><th>Товар</th><th>Артикул</th><th>В коробе</th><th>Отсортировано</th></tr></thead>
+    <tbody>
+      {% for line in lines %}
+      <tr>
+        <td>{{ line.name }}</td><td>{{ line.offer_id }}</td><td>{{ line.qty }}</td>
+        <td>{% for action, qty in line.counts.items() %}{{ decisions[action] }} · {{ qty }} шт.<br>{% else %}0{% endfor %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<form method="post" action="{{ url_for('marketplace_returns.box_action', box_key=box.id) }}" class="d-flex gap-2">
+  <input type="hidden" name="token" value="{{ token }}">
+  <a class="btn btn-outline-secondary" href="{{ url_for('marketplace_returns.scan') }}">Отложить короб</a>
+  <button class="btn btn-success" name="action" value="finish" {% if remaining %}disabled{% endif %}>Завершить короб</button>
+</form>
+
+<script>
+(() => {
+  const form = document.getElementById('boxItemForm');
+  const input = document.getElementById('boxItemScan');
+  if (!input) return;
+  let timer;
+  form.addEventListener('submit', () => clearTimeout(timer));
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    if (input.value.trim().length >= 8) timer = setTimeout(() => form.requestSubmit(), 250);
+  });
+})();
+</script>
+{% endblock %}

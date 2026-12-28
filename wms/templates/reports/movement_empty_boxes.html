@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Пустые короба в перемещениях{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('reports.index') }}">&larr; Отчеты</a></p>
+<h3 class="mb-1">Пустые короба в перемещениях</h3>
+<p class="text-muted small mb-4">Только для администратора. Показываются строки перемещений, у которых в коробе сейчас нет ни одной позиции товара.</p>
+
+<div class="card p-3 mb-4">
+  <form method="get" class="row g-2 align-items-end">
+    <div class="col-md-4">
+      <label class="form-label">Склад (источник или назначение)</label>
+      <select name="warehouse_id" class="form-select">
+        <option value="">Все склады</option>
+        {% for wh in warehouses %}
+          <option value="{{ wh.id }}" {% if selected_warehouse_id == wh.id %}selected{% endif %}>{{ wh.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-3">
+      <label class="form-label">С даты создания</label>
+      <input type="date" name="date_from" class="form-control" value="{{ date_from }}">
+    </div>
+    <div class="col-6 col-md-3">
+      <label class="form-label">По дату</label>
+      <input type="date" name="date_to" class="form-control" value="{{ date_to }}">
+    </div>
+    <div class="col-md-2">
+      <button type="submit" class="btn btn-primary w-100">Показать</button>
+    </div>
+  </form>
+</div>
+
+<div class="card p-3">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+    <h5 class="mb-0">Пустых коробов: {{ lines|length }}</h5>
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('reports.movement_empty_boxes_export', warehouse_id=selected_warehouse_id, date_from=date_from, date_to=date_to) }}">Скачать Excel-шаблон</a>
+      <form method="post" action="{{ url_for('reports.movement_empty_boxes_recover') }}" enctype="multipart/form-data" class="d-flex gap-2 align-items-center">
+        <input type="file" name="file" accept=".xlsx" class="form-control form-control-sm" required>
+        <button type="submit" class="btn btn-success btn-sm">Восстановить из Excel</button>
+      </form>
+    </div>
+  </div>
+  <p class="text-muted small">Заполните в Excel штрихкод и количество. Восстановление добавляет позиции только в пустые короба и не изменяет складские остатки.</p>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle">
+      <thead>
+        <tr>
+          <th>Перемещение</th>
+          <th>Дата</th>
+          <th>Короб</th>
+          <th>Откуда</th>
+          <th>Куда</th>
+          <th>Статус</th>
+          <th>Приемка</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for line in lines %}
+        {% set doc = line.document %}
+        {% set status_labels = {'draft': 'Черновик', 'collected': 'Собрано', 'completed': 'Завершено', 'merged': 'Объединено'} %}
+        <tr class="table-danger">
+          <td><a href="{{ url_for('movement.detail', doc_id=doc.id) }}" class="fw-semibold">{{ doc.number }}</a></td>
+          <td class="text-nowrap">{{ (doc.created_at|msk).strftime('%d.%m.%Y %H:%M') if doc.created_at else '—' }}</td>
+          <td><a href="{{ url_for('boxes.detail', box_id=line.box.id) }}">{{ line.box.box_number }}</a></td>
+          <td>{{ doc.from_warehouse.name }}</td>
+          <td>{{ doc.to_warehouse.name }}</td>
+          <td>{{ status_labels.get(doc.status, doc.status) }}</td>
+          <td>{{ (doc.received_at|msk).strftime('%d.%m.%Y %H:%M') if doc.received_at else 'Не принята' }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" class="text-muted">Пустых коробов не найдено</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

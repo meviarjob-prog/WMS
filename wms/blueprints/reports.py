@@ -1,8 +1,8 @@
 import statistics
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
-from flask import Blueprint, Response, flash, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, flash, redirect, render_template, request, url_for
 from flask_login import current_user
 
 from ..extensions import db
@@ -15,10 +15,15 @@ from ..models import (
     Nomenclature,
     OneCQuantityCheck,
     PlacementDocument,
+    PlacementLine,
     ProductCategory,
     ReceivingDocument,
     ReceivingLine,
+    User,
+    MVB_ROLES,
     Warehouse,
+    WorkEvent,
+    WorkPlan,
 )
 from ..utils.excel_io import (
     export_movement_to_excel,
@@ -26,9 +31,12 @@ from ..utils.excel_io import (
     export_receiving_status_report_to_excel,
     export_receiving_to_excel,
     export_shipped_report_to_excel,
+    export_empty_box_recovery_to_excel,
+    import_empty_box_recovery_from_excel,
     timestamp_for_filename,
 )
 from ..utils.http import content_disposition
+from ..utils.work_log import work_day
 
 bp = Blueprint("reports", __name__)
 
@@ -274,6 +282,109 @@ def movement_shortages_report():
         date_from=request.args.get("date_from", ""),
         date_to=request.args.get("date_to", ""),
     )
+
+
+@bp.route("/movement-empty-boxes")
+def movement_empty_boxes_report():
+    """Административный список пустых коробов, которые числятся в
+    перемещениях. Пустой короб определяется по текущему составу BoxItem,
+    поэтому отчет помогает найти документы, где короб был добавлен без товара
+    или его содержимое исчезло после операции."""
+    if not current_user.is_admin:
+        abort(403)
+
+    warehouse_id = request.args.get("warehouse_id", type=int)
+    date_from = _parse_date(request.args.get("date_from"))
+    date_to = _parse_date(request.args.get("date_to"))
+
+    query = (
+        db.session.query(MovementLine)
+        .join(MovementDocument, MovementLine.document_id == MovementDocument.id)
+        .join(Box, MovementLine.box_id == Box.id)
+        .outerjoin(BoxItem, BoxItem.box_id == Box.id)
+        .group_by(MovementLine.id)
+        .having(db.func.coalesce(db.func.sum(BoxItem.qty), 0) <= 0)
+    )
+    if warehouse_id:
+        query = query.filter(
+            (MovementDocument.from_warehouse_id == warehouse_id)
+            | (MovementDocument.to_warehouse_id == warehouse_id)
+        )
+    if date_from:
+        query = query.filter(MovementDocument.created_at >= date_from)
+    if date_to:
+        query = query.filter(MovementDocument.created_at < date_to)
+
+    lines = query.order_by(MovementDocument.created_at.desc(), MovementLine.id.desc()).all()
+    warehouses = Warehouse.query.order_by(Warehouse.code).all()
+    return render_template(
+        "reports/movement_empty_boxes.html",
+        lines=lines,
+        warehouses=warehouses,
+        selected_warehouse_id=warehouse_id,
+        date_from=request.args.get("date_from", ""),
+        date_to=request.args.get("date_to", ""),
+    )
+
+
+@bp.route("/movement-empty-boxes.xlsx")
+def movement_empty_boxes_export():
+    """Шаблон Excel для состава пустых коробов из административного отчета."""
+    if not current_user.is_admin:
+        abort(403)
+    warehouse_id = request.args.get("warehouse_id", type=int)
+    date_from = _parse_date(request.args.get("date_from"))
+    date_to = _parse_date(request.args.get("date_to"))
+    query = (
+        db.session.query(MovementLine)
+        .join(MovementDocument, MovementLine.document_id == MovementDocument.id)
+        .join(Box, MovementLine.box_id == Box.id)
+        .outerjoin(BoxItem, BoxItem.box_id == Box.id)
+        .group_by(MovementLine.id)
+        .having(db.func.coalesce(db.func.sum(BoxItem.qty), 0) <= 0)
+    )
+    if warehouse_id:
+        query = query.filter(
+            (MovementDocument.from_warehouse_id == warehouse_id)
+            | (MovementDocument.to_warehouse_id == warehouse_id)
+        )
+    if date_from:
+        query = query.filter(MovementDocument.created_at >= date_from)
+    if date_to:
+        query = query.filter(MovementDocument.created_at < date_to)
+    lines = query.order_by(MovementDocument.created_at.desc(), MovementLine.id.desc()).all()
+    data = export_empty_box_recovery_to_excel(lines)
+    return Response(
+        data,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": content_disposition("empty_box_recovery.xlsx")},
+    )
+
+
+@bp.route("/movement-empty-boxes/recover", methods=["POST"])
+def movement_empty_boxes_recover():
+    """Импортирует составы коробов из Excel без изменения складских остатков."""
+    if not current_user.is_admin:
+        abort(403)
+    uploaded = request.files.get("file")
+    if not uploaded or not uploaded.filename:
+        flash("Выберите Excel-файл с составами коробов", "warning")
+        return redirect(url_for("reports.movement_empty_boxes_report"))
+    result = import_empty_box_recovery_from_excel(
+        uploaded.stream, db, Box, BoxItem, Nomenclature
+    )
+    if result.restored_boxes:
+        flash(
+            f"Восстановлено коробов: {result.restored_boxes}, товаров: {result.restored_qty:g}. Остатки склада не изменялись.",
+            "success",
+        )
+    if result.skipped_boxes:
+        flash(f"Пропущено коробов с уже имеющимся составом: {result.skipped_boxes}", "warning")
+    for error in result.errors[:10]:
+        flash(error, "warning")
+    if len(result.errors) > 10:
+        flash(f"Остальные ошибки: {len(result.errors) - 10}", "warning")
+    return redirect(url_for("reports.movement_empty_boxes_report"))
 
 
 @bp.route("/one-c-quantity-mismatches")
@@ -522,3 +633,9 @@ def box_anomalies_report():
         threshold=threshold,
         boxes_by_nomenclature=boxes_by_nomenclature,
     )
+
+
+@bp.route("/employee-output")
+def employee_output_moved():
+    """Страница переехала в раздел «Производство» — старые ссылки ведут туда."""
+    return redirect(url_for("production.employee_output", **request.args))

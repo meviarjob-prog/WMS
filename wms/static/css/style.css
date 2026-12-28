@@ -2,6 +2,115 @@ body {
   background-color: #f5f6f8;
 }
 
+/* Сдержанное сезонное оформление: затрагивает только общую шапку WMS.
+   Рабочие таблицы, формы и сканирование остаются без декоративных слоев. */
+.new-year-theme .navbar {
+  position: sticky;
+  overflow: visible;
+  background: linear-gradient(90deg, #17222e 0%, #212529 55%, #17222e 100%) !important;
+}
+
+.new-year-theme .navbar::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  /* Основная часть гирлянды лежит внутри темной панели; наружу выступают
+     только нижние кончики веток, поэтому белая полоса за хвоей исчезает. */
+  bottom: -6px;
+  height: 30px;
+  pointer-events: none;
+  background-image: url("../images/new-year-garland.png");
+  background-position: center center;
+  background-repeat: repeat-x;
+  /* Исходник прозрачный и квадратный: небольшое вертикальное сжатие
+     помещает всю хвойную ветку в компактную шапку, а не обрезает иголки. */
+  background-size: 260px 260px;
+  filter: drop-shadow(0 2px 2px rgba(11, 52, 32, .28));
+}
+
+.new-year-theme .wms-brand-icon {
+  display: inline-block;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .35));
+  transform: translateY(-1px);
+}
+
+.seasonal-greeting {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  flex: 0 0 auto;
+  margin-right: .65rem;
+  padding: .28rem .65rem;
+  border: 1px solid rgba(236, 190, 77, .75);
+  border-radius: 999px;
+  color: #ffe6a3;
+  background: rgba(47, 93, 61, .34);
+  font-size: .78rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.seasonal-snowflakes {
+  position: absolute;
+  z-index: 1;
+  top: 50px;
+  left: 0;
+  right: 0;
+  height: 190px;
+  overflow: hidden;
+  pointer-events: none;
+  color: #2f77b5;
+}
+
+.seasonal-snowflakes span {
+  position: absolute;
+  top: -28px;
+  opacity: 0;
+  font-size: 1rem;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, .8);
+  animation: seasonal-snowfall 7s linear infinite;
+}
+.seasonal-snowflakes span:nth-child(1)  { left: 6%;  animation-delay: -1s;   animation-duration: 7.4s; font-size: .8rem; }
+.seasonal-snowflakes span:nth-child(2)  { left: 14%; animation-delay: -5.2s; animation-duration: 8.1s; font-size: 1.15rem; }
+.seasonal-snowflakes span:nth-child(3)  { left: 23%; animation-delay: -3.5s; animation-duration: 6.7s; }
+.seasonal-snowflakes span:nth-child(4)  { left: 31%; animation-delay: -6.3s; animation-duration: 8.8s; font-size: .7rem; }
+.seasonal-snowflakes span:nth-child(5)  { left: 39%; animation-delay: -2.1s; animation-duration: 7.7s; font-size: 1.25rem; }
+.seasonal-snowflakes span:nth-child(6)  { left: 48%; animation-delay: -7.1s; animation-duration: 9.2s; font-size: .85rem; }
+.seasonal-snowflakes span:nth-child(7)  { left: 57%; animation-delay: -4.4s; animation-duration: 7.1s; }
+.seasonal-snowflakes span:nth-child(8)  { left: 65%; animation-delay: -.3s;  animation-duration: 8.5s; font-size: 1.2rem; }
+.seasonal-snowflakes span:nth-child(9)  { left: 73%; animation-delay: -5.8s; animation-duration: 7.9s; font-size: .75rem; }
+.seasonal-snowflakes span:nth-child(10) { left: 81%; animation-delay: -2.8s; animation-duration: 9.4s; }
+.seasonal-snowflakes span:nth-child(11) { left: 89%; animation-delay: -7.6s; animation-duration: 8.3s; font-size: 1.3rem; }
+.seasonal-snowflakes span:nth-child(12) { left: 96%; animation-delay: -4.9s; animation-duration: 7.2s; font-size: .8rem; }
+
+@media (max-width: 1599.98px) {
+  .seasonal-greeting { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .new-year-theme .navbar::after {
+    animation: seasonal-lights 3.2s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes seasonal-lights {
+  from { filter: brightness(.93) drop-shadow(0 2px 2px rgba(11, 52, 32, .28)); }
+  to { filter: brightness(1.12) drop-shadow(0 2px 3px rgba(11, 52, 32, .32)); }
+}
+
+@keyframes seasonal-snowfall {
+  0%   { transform: translate3d(-8px, -20px, 0) rotate(0deg); opacity: 0; }
+  12%  { opacity: .18; }
+  82%  { opacity: .14; }
+  100% { transform: translate3d(18px, 220px, 0) rotate(230deg); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seasonal-snowflakes { display: none; }
+}
+
 .card {
   border: none;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);

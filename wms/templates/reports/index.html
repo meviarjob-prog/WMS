@@ -113,6 +113,15 @@
       <a class="btn btn-warning" href="{{ url_for('reports.movement_shortages_report') }}">Открыть недовозы</a>
     </div>
   </div>
+  {% if current_user.is_admin %}
+  <div class="col-md-6">
+    <div class="card p-3 border-danger">
+      <h5>Пустые короба в перемещениях</h5>
+      <p class="text-muted small">Административный список коробов без товаров, которые числятся в перемещениях. Помогает найти пустые или ошибочно очищенные короба.</p>
+      <a class="btn btn-outline-danger" href="{{ url_for('reports.movement_empty_boxes_report') }}">Открыть отчет</a>
+    </div>
+  </div>
+  {% endif %}
   <div class="col-md-6">
     <div class="card p-3 border-danger">
       <h5>Сверка количества WMS ↔ 1С</h5>

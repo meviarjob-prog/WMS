@@ -68,3 +68,45 @@ def test_detail_manual_line_without_expected_qty_is_not_flagged_as_mismatch(db, 
     html = client_logged_in.get(f"/receiving/{doc.id}").get_data(as_text=True)
 
     assert "text-danger fw-semibold" not in html
+
+
+def test_completed_receiving_shows_invoice_accepted_defect_and_good_totals(db, client_logged_in):
+    """Итоги разделяют исходную накладную, фактическую приемку и брак.
+
+    Добавленная вручную позиция входит в принятое, но не должна искажать
+    исходный итог по накладной.
+    """
+    wh = _make_warehouse("4")
+    first = _make_item("4")
+    second = _make_item("5")
+    manual = _make_item("6")
+    doc = ReceivingDocument(
+        number="MISM-0004",
+        warehouse_id=wh.id,
+        invoice_file_name="накладная.xlsx",
+        status="completed",
+    )
+    db.session.add(doc)
+    db.session.commit()
+    db.session.add_all(
+        [
+            ReceivingLine(document_id=doc.id, nomenclature_id=first.id, qty=28, expected_qty=28),
+            ReceivingLine(document_id=doc.id, nomenclature_id=second.id, qty=14, expected_qty=15, defect_qty=1),
+            ReceivingLine(document_id=doc.id, nomenclature_id=manual.id, qty=2, expected_qty=None),
+        ]
+    )
+    db.session.commit()
+
+    assert doc.total_expected_qty() == 43
+    assert doc.total_qty() == 44
+    assert doc.total_defect_qty() == 1
+    assert doc.total_good_qty() == 43
+
+    detail_html = client_logged_in.get(f"/receiving/{doc.id}").get_data(as_text=True)
+    confirm_html = client_logged_in.get(f"/receiving/{doc.id}/confirm").get_data(as_text=True)
+
+    for html in (detail_html, confirm_html):
+        assert "По накладной: 43" in html
+        assert "Принято: 44" in html
+        assert "Брак:" in html
+        assert "Годное:" in html

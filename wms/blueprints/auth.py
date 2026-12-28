@@ -1,12 +1,24 @@
+import hashlib
+import hmac
 import secrets
 
-from flask import Blueprint, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 
 from ..extensions import db
-from ..models import SECTIONS, User, Warehouse
+from ..models import AppSetting, FULFILLMENT_SECTIONS, MVB_ROLES, SECTIONS, User, Warehouse
 
 bp = Blueprint("auth", __name__)
+NEW_YEAR_THEME_KEY = "new_year_theme_enabled"
+PASSWORDLESS_LOGIN_KEY_PREFIX = "passwordless_login_"
+
+
+def _passwordless_login_key(user_id):
+    return f"{PASSWORDLESS_LOGIN_KEY_PREFIX}{user_id}"
+
+
+def _passwordless_token_digest(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -24,11 +36,42 @@ def login():
     if not user or not user.is_active_user or not user.check_password(password):
         flash("Неверный логин или пароль", "danger")
         return render_template("auth/login.html", username=username)
+    if user.is_mvb_user():
+        flash("Это учетная запись МВБ Логистики — войдите через её страницу входа", "warning")
+        return redirect(url_for("mvb.login"))
 
     login_user(user, remember=True)
     session["session_version"] = user.session_version or 0
     next_url = request.args.get("next")
     return redirect(next_url or url_for("main.index"))
+
+
+@bp.route("/login/passwordless/<int:user_id>/<token>")
+def passwordless_login(user_id, token):
+    """Вход по персональной секретной ссылке без ввода пароля.
+
+    В базе хранится только SHA-256 токена, поэтому из резервной копии БД
+    нельзя получить рабочую ссылку. Ссылка действует только для активной
+    учетной записи основной WMS; ее можно перевыпустить или отключить в
+    настройках пользователей.
+    """
+    user = db.session.get(User, user_id)
+    setting = db.session.get(AppSetting, _passwordless_login_key(user_id))
+    valid = (
+        user is not None
+        and user.is_active_user
+        and not user.is_mvb_user()
+        and setting is not None
+        and bool(setting.value)
+        and hmac.compare_digest(setting.value, _passwordless_token_digest(token))
+    )
+    if not valid:
+        flash("Ссылка для входа недействительна или отключена", "danger")
+        return redirect(url_for("auth.login"))
+
+    login_user(user, remember=True)
+    session["session_version"] = user.session_version or 0
+    return redirect(url_for("main.index"))
 
 
 @bp.route("/logout", methods=["POST"])
@@ -58,8 +101,19 @@ def users():
         return redirect(url_for("main.index"))
     from .movement import get_shipping_label_sender_override
 
-    all_users = User.query.order_by(User.username).all()
+    # Пользователи МВБ Логистики управляются в своем разделе (/mvb/admin/users).
+    all_users = (
+        User.query.filter(User.role.notin_(list(MVB_ROLES)))
+        .order_by(User.username).all()
+    )
     warehouses = Warehouse.query.order_by(Warehouse.code).all()
+    passwordless_user_ids = {
+        int(row.key.removeprefix(PASSWORDLESS_LOGIN_KEY_PREFIX))
+        for row in AppSetting.query.filter(
+            AppSetting.key.like(f"{PASSWORDLESS_LOGIN_KEY_PREFIX}%")
+        ).all()
+        if row.key.removeprefix(PASSWORDLESS_LOGIN_KEY_PREFIX).isdigit() and row.value
+    }
 
     return render_template(
         "auth/users.html",
@@ -67,7 +121,71 @@ def users():
         sections=SECTIONS,
         warehouses=warehouses,
         shipping_label_sender=get_shipping_label_sender_override(),
+        passwordless_user_ids=passwordless_user_ids,
+        generated_passwordless_login=session.pop("generated_passwordless_login", None),
     )
+
+
+@bp.route("/users/<int:user_id>/passwordless-login", methods=["POST"])
+@login_required
+def update_passwordless_login(user_id):
+    """Создает новую либо отключает существующую ссылку входа без пароля."""
+    if not _require_admin():
+        return redirect(url_for("main.index"))
+
+    user = User.query.get_or_404(user_id)
+    if user.is_mvb_user():
+        flash("Для пользователей МВБ используется отдельная страница входа", "danger")
+        return redirect(url_for("auth.users"))
+
+    key = _passwordless_login_key(user.id)
+    setting = db.session.get(AppSetting, key)
+    if request.form.get("action") == "revoke":
+        if setting is not None:
+            db.session.delete(setting)
+            db.session.commit()
+        flash(f"Вход без пароля для «{user.username}» отключен", "success")
+        return redirect(url_for("auth.users"))
+
+    token = secrets.token_urlsafe(32)
+    if setting is None:
+        setting = AppSetting(key=key)
+        db.session.add(setting)
+    setting.value = _passwordless_token_digest(token)
+    db.session.commit()
+
+    path = url_for("auth.passwordless_login", user_id=user.id, token=token)
+    public_url = current_app.config.get("WMS_PUBLIC_URL", "").rstrip("/")
+    session["generated_passwordless_login"] = {
+        "user_id": user.id,
+        "username": user.username,
+        "url": f"{public_url}{path}" if public_url else url_for(
+            "auth.passwordless_login", user_id=user.id, token=token, _external=True
+        ),
+    }
+    flash(f"Новая ссылка для «{user.username}» создана; прежняя ссылка отключена", "success")
+    return redirect(url_for("auth.users"))
+
+
+@bp.route("/settings/new-year-theme", methods=["POST"])
+@login_required
+def update_new_year_theme():
+    """Включает или отключает сезонное оформление во всей основной WMS."""
+    if not _require_admin():
+        return redirect(url_for("main.index"))
+
+    enabled = request.form.get("enabled") == "on"
+    setting = db.session.get(AppSetting, NEW_YEAR_THEME_KEY)
+    if setting is None:
+        setting = AppSetting(key=NEW_YEAR_THEME_KEY)
+        db.session.add(setting)
+    setting.value = "1" if enabled else "0"
+    db.session.commit()
+    flash(
+        f"Новогоднее оформление {'включено' if enabled else 'отключено'}",
+        "success",
+    )
+    return redirect(url_for("auth.users"))
 
 
 @bp.route("/users/create", methods=["POST"])
@@ -82,11 +200,15 @@ def create_user():
     shift_minutes = request.form.get("shift_minutes", type=int) or 480
     role = request.form.get("role", "warehouse")
     warehouse_id = request.form.get("warehouse_id", type=int)
-    if role not in ("warehouse", "production", "logist"):
+    if role not in ("warehouse", "production", "logist", "fulfillment"):
         role = "warehouse"
 
     if not username:
         flash("Укажите логин", "danger")
+        return redirect(url_for("auth.users"))
+
+    if role == "fulfillment" and not warehouse_id:
+        flash("Для роли «Фулфилмент» нужно выбрать склад", "danger")
         return redirect(url_for("auth.users"))
 
     if User.query.filter_by(username=username).first():
@@ -101,6 +223,11 @@ def create_user():
         shift_minutes=shift_minutes,
         role=role,
         warehouse_id=warehouse_id,
+        # Фулфилмент: приемка и перемещения своего склада плюс просмотр общей
+        # номенклатуры (см. User.is_fulfillment_only и FULFILLMENT_SECTIONS) —
+        # остальные разделы закрыты этим же точечным механизмом, что и у
+        # обычных пользователей с allowed_sections.
+        allowed_sections=",".join(FULFILLMENT_SECTIONS) if role == "fulfillment" else None,
     )
     user.set_password(temp_password)
     db.session.add(user)
@@ -166,21 +293,28 @@ def update_shift_minutes(user_id):
 def update_role(user_id):
     """Роль ограничивает доступ: "production" видит только сканирование ЧЗ
     на производстве, "logist" — только перемещения, ожидающие транспорт,
-    ничего больше (проверяется в before_request)."""
+    "fulfillment" — только приемку и перемещения своего склада, ничего
+    больше (проверяется в before_request/allowed_sections)."""
     if not _require_admin():
         return redirect(url_for("main.index"))
 
     user = User.query.get_or_404(user_id)
     role = request.form.get("role", "warehouse")
-    if role not in ("warehouse", "production", "logist"):
+    if role not in ("warehouse", "production", "logist", "fulfillment"):
         flash("Некорректная роль", "danger")
         return redirect(url_for("auth.users"))
 
-    if user.id == current_user.id and role in ("production", "logist") and not user.is_admin:
+    if user.id == current_user.id and role in ("production", "logist", "fulfillment") and not user.is_admin:
         flash("Нельзя ограничить самого себя до этой роли", "danger")
         return redirect(url_for("auth.users"))
 
+    if role == "fulfillment" and not user.warehouse_id:
+        flash("Для роли «Фулфилмент» у пользователя должен быть выбран склад", "danger")
+        return redirect(url_for("auth.users"))
+
     user.role = role
+    if role == "fulfillment":
+        user.allowed_sections = ",".join(FULFILLMENT_SECTIONS)
     db.session.commit()
     flash(f"Роль для «{user.username}» обновлена", "success")
     return redirect(url_for("auth.users"))
