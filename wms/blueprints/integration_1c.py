@@ -233,9 +233,10 @@ def settings():
     ).count()
     pending_receiving_adjustments = len(_receiving_adjustments_export())
     pending_movement_corrections = len(_movement_corrections_candidates())
-    pending_marketplace_return_movements = MarketplaceReturnMovement.query.filter_by(
-        synced_to_1c_at=None
-    ).filter(MarketplaceReturnMovement.document_id.is_(None)).count()
+    # Технические строки забора возврата не являются документами 1С. Они
+    # попадут в выгрузку только внутри завершённого MovementDocument, поэтому
+    # отдельного счётчика «по позициям» в очереди быть не должно.
+    pending_marketplace_return_movements = 0
 
     return render_template(
         "integration_1c/settings.html",
@@ -1282,14 +1283,6 @@ def export():
 
     movements = _pending_movements_query().order_by(MovementDocument.id).all()
     inventories = _pending_inventories_query().order_by(InventoryDocument.id).all()
-    # Возвраты, уже собранные в обычный документ перемещения, идут в его
-    # составе. Отдельно отдаем только старые/несвязанные строки, чтобы 1С не
-    # получила один и тот же возврат дважды.
-    return_movements = MarketplaceReturnMovement.query.filter(
-        MarketplaceReturnMovement.document_id.is_(None),
-        MarketplaceReturnMovement.synced_to_1c_at.is_(None),
-    ).order_by(MarketplaceReturnMovement.id).all()
-
     return jsonify(
         {
             "ok": True,
@@ -1298,9 +1291,10 @@ def export():
             "supplier_returns": _supplier_returns_export(),
             "receiving_adjustments": _receiving_adjustments_export(),
             "movement_corrections": _movement_corrections_export(),
-            "marketplace_return_movements": [
-                _marketplace_return_movement_payload(item) for item in return_movements
-            ],
+            # Строки возврата без завершённого документа намеренно не
+            # выгружаются. Возвратные позиции передаются в составе
+            # _movement_payload только после завершения документа WMS.
+            "marketplace_return_movements": [],
         }
     )
 
@@ -1486,10 +1480,9 @@ def pending():
     receiving_adjustments = _receiving_adjustments_candidates()
     supplier_return_groups = _supplier_returns_export()
     movement_corrections = _movement_corrections_candidates()
-    marketplace_return_movements = MarketplaceReturnMovement.query.filter(
-        MarketplaceReturnMovement.document_id.is_(None),
-        MarketplaceReturnMovement.synced_to_1c_at.is_(None),
-    ).order_by(MarketplaceReturnMovement.created_at.desc()).all()
+    # Незавершённые строки возвратов остаются внутри черновика WMS и не
+    # являются отдельными документами очереди 1С.
+    marketplace_return_movements = []
 
     return render_template(
         "integration_1c/pending.html",

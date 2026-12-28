@@ -36,7 +36,7 @@ bp = Blueprint("marketplace_returns", __name__)
 
 # Не запрашиваем многолетнюю историю маркетплейсов: она перегружает API и
 # приводит к 504 на прокси. Рабочая история возвратов начинается с этой даты.
-RETURNS_SYNC_START = date(2026, 11, 1)
+RETURNS_SYNC_START = date(2026, 12, 25)
 
 RETURN_WAREHOUSES = {
     "RETURN_PVZ": "Возврат из ПВЗ",
@@ -490,6 +490,30 @@ def sync_command():
         click.echo(json.dumps(result, ensure_ascii=False))
     if not all(item["ok"] for item in results):
         raise click.ClickException("Одна или несколько площадок не обновились")
+
+
+@bp.cli.command("purge-before")
+@click.option("--before", default="2026-12-25", show_default=True,
+              help="Удалить возвраты, поступившие раньше этой даты (YYYY-MM-DD).")
+def purge_before_command(before):
+    """Удалить старую загрузку возвратов перед повторной синхронизацией.
+
+    Удаляются записи MarketplaceReturn и связанные технические движения.
+    Документы перемещений WMS не удаляются, чтобы не потерять историю 1С.
+    """
+    try:
+        cutoff_date = date.fromisoformat(before)
+    except ValueError as exc:
+        raise click.ClickException("Дата должна быть в формате YYYY-MM-DD") from exc
+    cutoff = datetime.combine(cutoff_date, datetime.min.time())
+    records = MarketplaceReturn.query.filter(
+        func.coalesce(MarketplaceReturn.source_updated_at, MarketplaceReturn.first_seen_at) < cutoff
+    ).all()
+    count = len(records)
+    for record in records:
+        db.session.delete(record)
+    db.session.commit()
+    click.echo(f"Удалено возвратов: {count}; дата отсечения: {cutoff_date.isoformat()}")
 
 
 @bp.route("/")

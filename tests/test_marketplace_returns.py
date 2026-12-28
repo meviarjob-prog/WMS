@@ -390,7 +390,7 @@ def test_pickup_rejects_return_no_longer_at_pickup_point(client_logged_in, db):
     assert MarketplaceReturnMovement.query.filter_by(return_id=record.id).count() == 0
 
 
-def test_return_movements_are_exported_and_confirmed_by_1c(client_logged_in, db):
+def test_return_movements_are_not_exported_before_document_completion(client_logged_in, db):
     item = _item()
     record = _return(item)
     source = Warehouse.query.filter_by(code="RETURN_PVZ").one()
@@ -409,20 +409,11 @@ def test_return_movements_are_exported_and_confirmed_by_1c(client_logged_in, db)
 
     response = client_logged_in.get("/integrations/1c/api/export", headers={"X-1C-Token": "secret"})
     assert response.status_code == 200
-    payload = response.get_json()["marketplace_return_movements"]
-    assert payload[0]["number"] == f"RET-{movement.id}"
-    assert payload[0]["from_warehouse"] == "Возврат из ПВЗ"
-    assert payload[0]["to_warehouse"] == "Утилизация"
-    assert payload[0]["lines"][0]["barcode"] == "2045928210177"
-
-    response = client_logged_in.post(
-        "/integrations/1c/api/export/confirm",
-        headers={"X-1C-Token": "secret"},
-        json={"marketplace_return_movement_ids": [movement.id]},
-    )
-    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["marketplace_return_movements"] == []
+    assert payload["movements"] == []
     db.session.refresh(movement)
-    assert movement.synced_to_1c_at is not None
+    assert movement.synced_to_1c_at is None
 
 
 def test_sale_decision_credits_only_selected_regular_warehouse(client_logged_in, db):
