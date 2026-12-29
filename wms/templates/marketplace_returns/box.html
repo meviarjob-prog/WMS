@@ -25,8 +25,8 @@
 </form>
 {% endif %}
 
-<div class="table-responsive">
-  <table class="table table-sm">
+  <table class="table table-sm small" style="table-layout:fixed;overflow-wrap:anywhere">
+    <colgroup><col style="width:44%"><col style="width:17%"><col style="width:13%"><col style="width:26%"></colgroup>
     <thead><tr><th>Товар</th><th>Артикул</th><th>В коробе</th><th>Отсортировано</th></tr></thead>
     <tbody>
       {% for line in lines %}
@@ -37,7 +37,6 @@
       {% endfor %}
     </tbody>
   </table>
-</div>
 <form method="post" action="{{ url_for('marketplace_returns.box_action', box_key=box.id) }}" class="d-flex gap-2">
   <input type="hidden" name="token" value="{{ token }}">
   <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('marketplace_returns.scan') }}">Отложить короб</a>
