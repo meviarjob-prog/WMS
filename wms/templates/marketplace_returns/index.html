@@ -76,7 +76,6 @@
     <td><div class="font-monospace">{{ r.sticker_code or '—' }}</div><small class="text-muted">заказ {{ r.order_number or '—' }}</small></td>
     <td><div class="fw-semibold lh-sm" style="font-size:.8rem">{{ r.nomenclature.name if r.nomenclature else (r.product_name or 'Товар не сопоставлен') }}</div>
       <div class="small">ШК: {{ r.product_barcode or '—' }}{% if r.size %} · размер {{ r.size }}{% endif %} · {{ r.quantity|qty }} шт.</div>
-      {% if r.reason %}<div class="text-muted small">Причина: {{ r.reason }}</div>{% endif %}
     </td>
     <td>{{ pickup_addresses[r.id] or '—' }}</td>
   </tr>
