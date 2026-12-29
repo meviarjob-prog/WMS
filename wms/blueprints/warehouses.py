@@ -1,6 +1,6 @@
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from ..extensions import db
 from ..models import (
@@ -239,7 +239,10 @@ def list_warehouses():
         )
         .join(Warehouse, Warehouse.id == MarketplaceReturn.current_warehouse_id)
         .filter(MarketplaceReturn.current_warehouse_id.isnot(None))
-        .filter(Warehouse.code.in_(("RETURN_PVZ", "RETURN_CHARITY", "RETURN_DISPOSAL")))
+        .filter(or_(
+            Warehouse.code.in_(("RETURN_PVZ", "RETURN_CHARITY", "RETURN_DISPOSAL", "RETURN_FOREIGN")),
+            Warehouse.name == "Чужой",
+        ))
         .group_by(MarketplaceReturn.current_warehouse_id)
         .all()
     )

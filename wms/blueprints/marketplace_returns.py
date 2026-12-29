@@ -67,11 +67,12 @@ STICKER_SOURCE_WAREHOUSES = {
     "STICKER_SOURCE_WB": 'Склад WB ООО "ГОРСАН"',
 }
 
-DECISIONS = {
+SORT_ACTIONS = {
     "sale": "Вернуть в продажу",
     "charity": "Благотворительность",
-    "disposal": "Утилизация",
+    "foreign": "Чужой",
 }
+DECISIONS = {**SORT_ACTIONS, "disposal": "Утилизация"}
 OZON_BOX_PREFIX = "ozon-removal:"
 
 
@@ -168,6 +169,10 @@ def _decision_destination(decision):
         return _warehouse_for_return("RETURN_MAIN", "Основной склад")
     if decision == "charity":
         return _warehouse_for_return("RETURN_CHARITY", "Благотворительность")
+    if decision == "foreign":
+        warehouse = _warehouse_for_return("RETURN_FOREIGN", "Чужой")
+        warehouse.fulfillment_1c_name = "Чужой"
+        return warehouse
     return _warehouse_for_return("RETURN_DEFECT", "Брак")
 
 
@@ -619,7 +624,7 @@ def index():
 def warehouse_stock(warehouse_id):
     """Полный список возвратов, числящихся на выбранном служебном складе."""
     warehouse = Warehouse.query.get_or_404(warehouse_id)
-    if warehouse.code not in set(RETURN_WAREHOUSES):
+    if warehouse.code not in RETURN_WAREHOUSES and warehouse.code != "RETURN_FOREIGN" and warehouse.name != "Чужой":
         abort(404)
     rows = (
         MarketplaceReturn.query.filter_by(current_warehouse_id=warehouse.id)
@@ -820,7 +825,7 @@ def decide(return_id):
         flash("Решение по этому возврату уже принято", "warning")
         return redirect(url_for("marketplace_returns.scan"))
     decision = request.form.get("decision", "")
-    if decision not in DECISIONS or request.form.get("source_mode") == "unidentified":
+    if decision not in SORT_ACTIONS or request.form.get("source_mode") == "unidentified":
         abort(400)
     # Сначала сопоставляем возврат с карточкой WMS. Это нужно сделать до
     # создания движения «забор»: иначе в историю и последующий документ 1С
@@ -1030,7 +1035,7 @@ def box_action(box_key):
     action = request.form.get("action", "")
     lines = json.loads(box.contents)
     try:
-        if action in DECISIONS and token["line"] is not None:
+        if action in SORT_ACTIONS and token["line"] is not None:
             line = lines[token["line"]]
             if sum(line["counts"].values()) >= line["qty"]:
                 flash("Все единицы этой позиции уже отсортированы.", "warning")

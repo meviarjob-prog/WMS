@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "marketplace_returns/_actions.html" import return_action_buttons %}
 {% block title %}Короб Ozon bx{{ box.box_id }}{% endblock %}
 {% block content %}
 <h1 class="h3">Короб Ozon bx{{ box.box_id }}</h1>
@@ -18,10 +19,8 @@
 <form method="post" action="{{ url_for('marketplace_returns.box_action', box_key=box.id) }}" class="mb-3">
   <input type="hidden" name="token" value="{{ token }}">
   <div class="mb-2"><strong>{{ item.name }}</strong> · {{ item.barcode }} · 1 шт.</div>
-  <div class="d-flex gap-1 overflow-auto">
-    <button class="btn btn-success btn-sm text-nowrap" name="action" value="sale">В продажу</button>
-    <button class="btn btn-primary btn-sm text-nowrap" name="action" value="charity">БГ</button>
-    <button class="btn btn-danger btn-sm text-nowrap" name="action" value="disposal">В брак</button>
+  <div class="overflow-auto">
+    {{ return_action_buttons("action") }}
   </div>
 </form>
 {% endif %}

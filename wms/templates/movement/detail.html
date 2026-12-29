@@ -230,7 +230,7 @@
         <td>{{ ret.sticker_code or ret.external_id }}</td>
         <td>{{ nomenclature.name if nomenclature else (ret.product_name or 'Неопознанный товар') }}</td>
         <td>{{ item.quantity|qty }}</td>
-        <td>{{ {'sale': 'В продажу', 'charity': 'Благотворительность', 'disposal': 'Утилизация'}.get(item.operation, item.operation) }}</td>
+        <td>{{ {'sale': 'В продажу', 'charity': 'Благотворительность', 'disposal': 'Утилизация', 'foreign': 'Чужой'}.get(item.operation, item.operation) }}</td>
       </tr>
     {% endfor %}
     </tbody>

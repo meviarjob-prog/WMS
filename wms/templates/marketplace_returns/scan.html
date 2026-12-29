@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "marketplace_returns/_actions.html" import return_action_buttons %}
 {% block title %}Обработка возврата{% endblock %}
 {% block content %}
 <h1 class="h3">Обработка возврата через ТСД</h1>
@@ -49,10 +50,8 @@
 </div></div>
 
 <form method="post" action="{{ url_for('marketplace_returns.decide', return_id=record.id) }}"
-      class="d-flex gap-1 overflow-auto mb-3">
-  <button class="btn btn-success btn-sm text-nowrap" type="submit" name="decision" value="sale">В продажу</button>
-  <button class="btn btn-primary btn-sm text-nowrap" type="submit" name="decision" value="charity">БГ</button>
-  <button class="btn btn-danger btn-sm text-nowrap" type="submit" name="decision" value="disposal">В брак</button>
+      class="overflow-auto mb-3">
+  {{ return_action_buttons("decision") }}
 </form>
 {% endif %}
 {% if processed_record %}

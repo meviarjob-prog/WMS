@@ -585,7 +585,7 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     assert mock_request.call_count == 2
     assert client_logged_in.post(url, data={"token": scan_item(), "action": "finish"}).status_code == 302
     assert MovementDocument.query.count() == 0
-    for action in ("disposal", "sale"):
+    for action in ("foreign", "sale"):
         assert client_logged_in.post(url, data={"token": scan_item(), "action": action}).status_code == 302
     assert MovementDocument.query.count() == 0
     html = client_logged_in.get(detail).get_data(as_text=True)
@@ -597,7 +597,8 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     sale_doc = docs["Основной склад"]
     assert sale_doc.from_warehouse.name == "Склад Озон"
     assert sale_doc.total_item_qty() == 2
-    assert docs["Брак"].total_item_qty() == 1
+    foreign_doc = docs["Чужой"]
+    assert foreign_doc.total_item_qty() == 1
     assert UnplacedStock.available(sale_doc.to_warehouse_id, item.id) == 2
 
     headers = {"X-1C-Token": "box-test-token"}
@@ -609,6 +610,11 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     assert payload["movements"][0]["lines"] == [
         {"barcode": item.barcode, "name": item.name, "qty": 2}
     ]
+    assert client_logged_in.post(f"/movement/{foreign_doc.id}/complete").status_code == 302
+    movements = client_logged_in.get(export, headers=headers).get_json()["movements"]
+    foreign_export = next(movement for movement in movements if movement["id"] == foreign_doc.id)
+    assert foreign_export["to_warehouse"] == "Чужой"
+    assert foreign_export["lines"] == [{"barcode": item.barcode, "name": item.name, "qty": 1}]
 
 
 def test_tsd_does_not_offer_or_accept_unidentified_return_mode(client_logged_in, db):
@@ -649,5 +655,6 @@ def test_tsd_scan_field_is_empty_and_decision_form_has_only_buttons(client_logge
         assert 'value=' not in re.search(r'<input id="returnScan"[^>]*>', page).group()
         form = re.search(rf'<form[^>]*action="/marketplace-returns/{record.id}/decision"[^>]*>(.*?)</form>',
                          page, re.S).group(1)
-        assert set(re.findall(r'name="decision" value="([^"]+)"', form)) == {"sale", "charity", "disposal"}
+        assert set(re.findall(r'name="decision" value="([^"]+)"', form)) == {"sale", "charity", "foreign"}
+        assert 'value="charity">БГ</button>' in form and ">Чужой</button>" in form
         assert "btn-lg" not in form and "<textarea" not in form and "<h2" not in form

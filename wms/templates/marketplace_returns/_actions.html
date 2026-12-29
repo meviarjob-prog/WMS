@@ -1,0 +1,11 @@
+{% macro return_action_buttons(field) %}
+<div class="gap-1" style="display:inline-grid;grid-template-columns:repeat(3,5.5rem)">
+  <button class="btn btn-success btn-sm text-nowrap" type="submit" name="{{ field }}" value="sale">В продажу</button>
+  <button class="btn btn-primary btn-sm text-nowrap" type="submit" name="{{ field }}" value="charity">БГ</button>
+  <button class="btn btn-sm text-nowrap" type="submit" name="{{ field }}" value="foreign"
+          style="--bs-btn-color:#212529;--bs-btn-bg:#fd7e14;--bs-btn-border-color:#fd7e14;
+                 --bs-btn-hover-color:#212529;--bs-btn-hover-bg:#f18a35;--bs-btn-hover-border-color:#f18a35;
+                 --bs-btn-active-color:#212529;--bs-btn-active-bg:#f18a35;--bs-btn-active-border-color:#f18a35;
+                 --bs-btn-focus-shadow-rgb:253,126,20">Чужой</button>
+</div>
+{% endmacro %}
