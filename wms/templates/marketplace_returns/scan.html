@@ -51,7 +51,7 @@
 <form method="post" action="{{ url_for('marketplace_returns.decide', return_id=record.id) }}"
       class="d-flex gap-1 overflow-auto mb-3">
   <button class="btn btn-success btn-sm text-nowrap" type="submit" name="decision" value="sale">В продажу</button>
-  <button class="btn btn-primary btn-sm text-nowrap" type="submit" name="decision" value="charity">Благотворительность</button>
+  <button class="btn btn-primary btn-sm text-nowrap" type="submit" name="decision" value="charity">БГ</button>
   <button class="btn btn-danger btn-sm text-nowrap" type="submit" name="decision" value="disposal">В брак</button>
 </form>
 {% endif %}
