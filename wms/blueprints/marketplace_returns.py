@@ -552,6 +552,19 @@ def _purge_unprocessed_returns(before, start=None):
     return len(records)
 
 
+def _pickup_address(location):
+    """Сокращает адрес для списка, сохраняя исходные данные площадки."""
+    address = (location or "").rsplit(" · ", 1)[-1].strip()
+    parts = [part.strip() for part in address.split(",") if part.strip()]
+    if len(parts) > 1 and parts[0].casefold() in {"россия", "российская федерация", "рф"}:
+        parts.pop(0)
+    if len(parts) > 2 and re.search(
+        r"\b(?:область|обл|край|республика|респ|автономный округ)\b", parts[0], re.IGNORECASE
+    ):
+        parts.pop(0)
+    return ", ".join(parts)
+
+
 @bp.route("/")
 def index():
     state = request.args.get("state", "active")
@@ -597,6 +610,7 @@ def index():
     return render_template(
         "marketplace_returns/index.html", rows=rows, state=state,
         selected_marketplace=marketplace, q=q, syncs=syncs,
+        pickup_addresses={row.id: _pickup_address(row.pickup_point) for row in rows},
         purge_token=purge_token, sync_start=RETURNS_SYNC_START,
     )
 

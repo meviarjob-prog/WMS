@@ -65,25 +65,22 @@
   <div class="col-md-3"><button class="btn btn-outline-secondary">Найти</button> <a class="btn btn-link" href="{{ url_for('marketplace_returns.index') }}">Сбросить</a></div>
 </form>
 
-<div class="table-responsive"><table class="table table-sm table-hover align-middle">
-  <thead><tr><th>Площадка</th><th>Стикер / заказ</th><th>Товар</th><th>ПВЗ</th><th>Срок</th><th>Статус WMS</th><th></th></tr></thead>
+<div class="table-responsive"><table class="table table-sm table-hover align-top small"
+                                     style="table-layout:fixed;overflow-wrap:anywhere">
+  <colgroup><col style="width:17%"><col style="width:24%"><col style="width:33%"><col style="width:26%"></colgroup>
+  <thead><tr><th>Площадка</th><th>Стикер / заказ</th><th>Товар</th><th>ПВЗ</th></tr></thead>
   <tbody>
   {% for r in rows %}
   <tr>
-    <td><span class="badge {{ 'bg-primary' if r.marketplace == 'ozon' else '' }}"{% if r.marketplace == 'wb' %} style="background:#7c3aed"{% endif %}>{{ r.marketplace_label() }}</span></td>
+    <td><span class="badge {{ 'bg-primary' if r.marketplace == 'ozon' else '' }}"{% if r.marketplace == 'wb' %} style="background:#7c3aed"{% endif %}>{{ 'WB' if r.marketplace == 'wb' else r.marketplace_label() }}</span></td>
     <td><div class="font-monospace">{{ r.sticker_code or '—' }}</div><small class="text-muted">заказ {{ r.order_number or '—' }}</small></td>
-    <td><b>{{ r.nomenclature.name if r.nomenclature else (r.product_name or 'Товар не сопоставлен') }}</b>
+    <td><div class="fw-semibold lh-sm" style="font-size:.8rem">{{ r.nomenclature.name if r.nomenclature else (r.product_name or 'Товар не сопоставлен') }}</div>
       <div class="small">ШК: {{ r.product_barcode or '—' }}{% if r.size %} · размер {{ r.size }}{% endif %} · {{ r.quantity|qty }} шт.</div>
       {% if r.reason %}<div class="text-muted small">Причина: {{ r.reason }}</div>{% endif %}
     </td>
-    <td>{{ r.pickup_point or '—' }}<div class="small text-muted">{{ r.status_name or r.status_code or '' }}</div></td>
-    <td>{{ r.expires_at|msk if r.expires_at else '—' }}</td>
-    <td>{{ r.workflow_status() }}{% if r.current_warehouse %}<div class="small text-muted">{{ r.current_warehouse.name }}</div>{% endif %}</td>
-    <td class="text-end">
-      {% if r.picked_up_at and not r.decision %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('marketplace_returns.scan') }}">Проверить</a>{% endif %}
-    </td>
+    <td>{{ pickup_addresses[r.id] or '—' }}</td>
   </tr>
-  {% else %}<tr><td colspan="7" class="text-center text-muted py-5">Возвратов по выбранным условиям нет</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="4" class="text-center text-muted py-5">Возвратов по выбранным условиям нет</td></tr>{% endfor %}
   </tbody>
 </table></div>
 {% endblock %}
