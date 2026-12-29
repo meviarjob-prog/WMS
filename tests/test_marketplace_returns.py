@@ -200,7 +200,7 @@ def test_scan_finds_current_return_before_manual_pickup_and_decision_picks_it_up
 
     response = client_logged_in.post("/marketplace-returns/scan", data={"barcode": "STICKER-1"})
     assert response.status_code == 200
-    assert "2045928210177" in response.get_data(as_text=True)
+    assert f"/marketplace-returns/{record.id}/decision" in response.get_data(as_text=True)
 
     response = client_logged_in.post(
         f"/marketplace-returns/{record.id}/decision",
@@ -361,7 +361,9 @@ def test_index_shows_picked_up_return_in_main_list(client_logged_in, db):
     response = client_logged_in.post("/marketplace-returns/scan", data={"barcode": "STICKER-1"})
     assert response.status_code == 200
     scan_page = response.get_data(as_text=True)
-    assert "2045928210177" in scan_page
+    assert "STICKER-1" in scan_page
+    for label in ("Штрихкод товара", "Размер", "Заказ", "Количество"):
+        assert f">{label}</dt>" not in scan_page
     assert 'class="badge bg-secondary">Wildberries</span>' not in scan_page
 
     response = client_logged_in.post(

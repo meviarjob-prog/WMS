@@ -40,11 +40,7 @@
 <div class="card mb-3" style="max-width:900px"><div class="card-body">
   <h2 class="h6 text-break">{{ record.nomenclature.name if record.nomenclature else (record.product_name or 'Товар не сопоставлен') }}</h2>
   <dl class="row mb-0">
-    <dt class="col-sm-4">Штрихкод товара</dt><dd class="col-sm-8 fs-5 font-monospace">{{ record.product_barcode or 'не передан' }}</dd>
     {% if record.sticker_code %}<dt class="col-sm-4">Стикер возврата</dt><dd class="col-sm-8 font-monospace">{{ record.sticker_code }}</dd>{% endif %}
-    <dt class="col-sm-4">Размер</dt><dd class="col-sm-8">{{ record.size or '—' }}</dd>
-    <dt class="col-sm-4">Заказ</dt><dd class="col-sm-8">{{ record.order_number or '—' }}</dd>
-    <dt class="col-sm-4">Количество</dt><dd class="col-sm-8">{{ record.quantity|qty }} шт.</dd>
     <dt class="col-sm-4">Причина возврата</dt><dd class="col-sm-8">{{ record.reason or '—' }}</dd>
   </dl>
 </div></div>
