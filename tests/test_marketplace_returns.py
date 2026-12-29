@@ -565,14 +565,17 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     assert result.status_code == 302
     detail = result.headers["Location"]
     html = client_logged_in.get(detail).get_data(as_text=True)
-    assert item.name in html
+    assert "OZON-BOX-OFFER" in html
+    assert "<th>Товар</th>" not in html
     assert mock_request.call_args_list[1].args[3]["last_id"] == "next"
     assert MovementDocument.query.count() == 0
     url = f"{detail}/action"
 
     def scan_item():
         response = client_logged_in.post(detail, data={"barcode": item.barcode})
-        return re.search(r'name="token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+        scanned_page = response.get_data(as_text=True)
+        assert item.name in scanned_page
+        return re.search(r'name="token" value="([^"]+)"', scanned_page).group(1)
 
     data = {"token": scan_item(), "action": "sale"}
     assert client_logged_in.post(url, data=data).status_code == 302
