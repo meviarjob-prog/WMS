@@ -601,7 +601,7 @@ def test_ozon_box_lookup_and_decision(mock_request, _credentials, client_logged_
     ]
 
 
-def test_unidentified_return_uses_manually_selected_source(client_logged_in, db):
+def test_tsd_does_not_offer_or_accept_unidentified_return_mode(client_logged_in, db):
     item = _item()
     record = MarketplaceReturn(
         marketplace="ozon", external_id="unidentified-1", sticker_code="",
@@ -611,23 +611,33 @@ def test_unidentified_return_uses_manually_selected_source(client_logged_in, db)
     db.session.add(record)
     db.session.commit()
 
-    client_logged_in.get("/marketplace-returns/scan?mode=unidentified")
-    source = Warehouse.query.filter_by(code="RETURN_SOURCE_WB").first()
-    assert source is not None
-    found = client_logged_in.post(
+    result = client_logged_in.post(
+        "/marketplace-returns/scan", data={"barcode": item.barcode}
+    ).get_data(as_text=True)
+    assert "не найден в актуальном списке" in result
+    assert "unidentifiedScanForm" not in result
+    assert f"/marketplace-returns/{record.id}/decision" not in result
+    assert client_logged_in.post(
         "/marketplace-returns/scan",
-        data={"mode": "unidentified", "barcode": item.barcode, "source_warehouse_id": source.id},
-    )
-    assert found.status_code == 200
-    assert "Товар без стикера" in found.get_data(as_text=True)
+        data={"mode": "unidentified", "barcode": item.barcode},
+    ).status_code == 400
+    assert client_logged_in.post(
+        f"/marketplace-returns/{record.id}/decision", data={"decision": "sale", "source_mode": "unidentified"},
+    ).status_code == 400
+    assert MarketplaceReturnMovement.query.filter_by(return_id=record.id).count() == 0
 
-    decided = client_logged_in.post(
-        f"/marketplace-returns/{record.id}/decision",
-        data={
-            "decision": "sale", "source_mode": "unidentified",
-            "source_warehouse_id": source.id,
-        },
+
+def test_tsd_scan_field_is_empty_and_decision_form_has_only_buttons(client_logged_in, db):
+    record = _return(_item())
+    url = "/marketplace-returns/scan"
+    responses = (
+        client_logged_in.post(url, data={"barcode": record.sticker_code}),
+        client_logged_in.get(url, query_string={"barcode": record.sticker_code}),
     )
-    assert decided.status_code == 302
-    movement = MarketplaceReturnMovement.query.filter_by(return_id=record.id, operation="sale").one()
-    assert movement.from_warehouse_id == source.id
+    for response in responses:
+        page = response.get_data(as_text=True)
+        assert 'value=' not in re.search(r'<input id="returnScan"[^>]*>', page).group()
+        form = re.search(rf'<form[^>]*action="/marketplace-returns/{record.id}/decision"[^>]*>(.*?)</form>',
+                         page, re.S).group(1)
+        assert set(re.findall(r'name="decision" value="([^"]+)"', form)) == {"sale", "charity", "disposal"}
+        assert "btn-lg" not in form and "<textarea" not in form and "<h2" not in form

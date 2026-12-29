@@ -61,14 +61,7 @@ RETURN_WAREHOUSES = {
     "RETURN_DISPOSAL": "Утилизация",
     "SHORTAGES": "Недовозы",
 }
-RETURN_SOURCE_CODES = {"RETURN_SOURCE_OZON", "RETURN_SOURCE_WB"}
-RETURN_SOURCE_WAREHOUSES = {
-    "RETURN_SOURCE_OZON": "Склад Товары в пути Озон",
-    "RETURN_SOURCE_WB": "Товар в пути WB ООО Тор-Фарм",
-}
-# Для возврата, который идентифицирован именно стикером площадки, источник
-# берём из складов, отражающих фактический маршрут возврата. Эти склады
-# отдельны от ручного выбора источника для товара без стикера.
+# Склады-источники для возвратов Ozon и WB.
 STICKER_SOURCE_WAREHOUSES = {
     "STICKER_SOURCE_OZON": "Склад Озон",
     "STICKER_SOURCE_WB": 'Склад WB ООО "ГОРСАН"',
@@ -124,24 +117,6 @@ def ensure_return_warehouses():
         warehouse = Warehouse.query.filter_by(code=code).first()
         if warehouse is None:
             db.session.add(Warehouse(code=code, name=name, is_active=True))
-            created = True
-    if created:
-        db.session.commit()
-
-
-def ensure_return_source_warehouses():
-    """Создаёт склады-источники для перемещений после разбора возврата.
-
-    Они отделены от служебных складов процесса возврата, чтобы не менять
-    существующий список складов «Возврат из ПВЗ/Благотворительность/Брак».
-    """
-    created = False
-    for code, name in RETURN_SOURCE_WAREHOUSES.items():
-        warehouse = Warehouse.query.filter_by(code=code).first()
-        if warehouse is None:
-            db.session.add(
-                Warehouse(code=code, name=name, is_active=True, fulfillment_1c_name=name)
-            )
             created = True
     if created:
         db.session.commit()
@@ -711,11 +686,13 @@ def pickup(return_id):
     return redirect(url_for("marketplace_returns.index"))
 
 
-def _find_by_scan(code, unidentified=False):
+def _find_by_scan(code):
     sticker_match = func.lower(MarketplaceReturn.sticker_code) == code.lower()
     query = MarketplaceReturn.query.filter(
         MarketplaceReturn.is_active.is_(True),
         MarketplaceReturn.decision.is_(None),
+        MarketplaceReturn.sticker_code.isnot(None),
+        MarketplaceReturn.sticker_code != "",
         ~MarketplaceReturn.external_id.startswith(OZON_BOX_PREFIX),
         or_(
             sticker_match,
@@ -727,17 +704,6 @@ def _find_by_scan(code, unidentified=False):
             MarketplaceReturn.marketplace_product_id == code,
         ),
     )
-    if unidentified:
-        query = query.filter(
-            or_(MarketplaceReturn.sticker_code.is_(None), MarketplaceReturn.sticker_code == "")
-        )
-    else:
-        # Основной сканер работает только со стикером возврата. Товар без
-        # стикера обрабатывается отдельным блоком ниже, где источник
-        # перемещения выбирается вручную.
-        query = query.filter(
-            MarketplaceReturn.sticker_code.isnot(None), MarketplaceReturn.sticker_code != ""
-        )
     return query.order_by(sticker_match.desc(), MarketplaceReturn.id.desc()).first()
 
 
@@ -778,18 +744,15 @@ def _wb_marked_returns(key):
 def scan():
     record = None
     processed_record = None
-    selected_source_id = request.args.get("source_warehouse_id", type=int)
-    mode = request.args.get("mode", "sticker")
-    if mode not in ("sticker", "unidentified"):
-        mode = "sticker"
-    code = request.args.get("barcode", "").strip()
-    if request.method == "POST":
-        code = request.form.get("barcode", "").strip()
-        mode = request.form.get("mode", mode)
-        selected_source_id = request.form.get("source_warehouse_id", type=int)
-        if mode == "sticker" and re.fullmatch(r"bx[0-9]+", code, re.IGNORECASE):
+    submitted = request.method == "POST"
+    fields = request.form if submitted else request.args
+    code = fields.get("barcode", "").strip()
+    if fields.get("mode") == "unidentified":
+        abort(400)
+    if code:
+        if submitted and re.fullmatch(r"bx[0-9]+", code, re.IGNORECASE):
             return _open_return_box(code)
-        unit_key = _gs1_unit_key(code) if mode == "sticker" else None
+        unit_key = _gs1_unit_key(code)
         matches = _wb_marked_returns(unit_key) if unit_key else []
         if matches:
             ozon_match = MarketplaceReturn.query.filter_by(
@@ -800,12 +763,14 @@ def scan():
                 return redirect(url_for("marketplace_returns.scan"))
             record = matches[0]
         else:
-            record = _find_by_scan(code, unidentified=mode == "unidentified")
-        if record is None and mode == "sticker" and re.fullmatch(r"[0-9]{15,24}", code):
+            record = _find_by_scan(code)
+        if record is None and submitted and re.fullmatch(r"[0-9]{15,24}", code):
             return _open_return_box(code)
         if record is None:
             processed_query = MarketplaceReturn.query.filter(
                 MarketplaceReturn.decision.isnot(None),
+                MarketplaceReturn.sticker_code.isnot(None),
+                MarketplaceReturn.sticker_code != "",
                 or_(
                     func.lower(MarketplaceReturn.sticker_code) == code.lower(),
                     MarketplaceReturn.tracking_number == code,
@@ -816,34 +781,18 @@ def scan():
                     MarketplaceReturn.marketplace_product_id == code,
                 ),
             )
-            if mode == "unidentified":
-                processed_query = processed_query.filter(
-                    or_(MarketplaceReturn.sticker_code.is_(None), MarketplaceReturn.sticker_code == "")
-                )
-            else:
-                processed_query = processed_query.filter(
-                    MarketplaceReturn.sticker_code.isnot(None), MarketplaceReturn.sticker_code != ""
-                )
             processed_record = processed_query.order_by(MarketplaceReturn.id.desc()).first()
             if processed_record:
                 flash("Этот возврат уже обработан и повторно недоступен", "warning")
             else:
                 flash("Возврат с таким стикером не найден в актуальном списке", "danger")
-    ensure_return_source_warehouses()
-    source_warehouses = Warehouse.query.filter(Warehouse.code.in_(tuple(RETURN_SOURCE_CODES))).all()
-    sale_warehouses = Warehouse.query.filter(
-        Warehouse.is_active.is_(True),
-        ~Warehouse.code.in_(tuple(RETURN_WAREHOUSES) + tuple(RETURN_SOURCE_CODES)),
-    ).order_by(Warehouse.name).all()
     deferred_boxes = [
         (box, _box_remaining(json.loads(box.contents)))
         for box in OzonReturnBox.query.filter_by(finished_at=None).order_by(OzonReturnBox.id.desc())
     ]
     return render_template(
-        "marketplace_returns/scan.html", record=record, code=code,
-        decisions=DECISIONS, sale_warehouses=sale_warehouses,
-        processed_record=processed_record, mode=mode, source_warehouses=source_warehouses,
-        selected_source_id=selected_source_id,
+        "marketplace_returns/scan.html", record=record, decisions=DECISIONS,
+        processed_record=processed_record,
         deferred_boxes=deferred_boxes,
     )
 
@@ -857,7 +806,7 @@ def decide(return_id):
         flash("Решение по этому возврату уже принято", "warning")
         return redirect(url_for("marketplace_returns.scan"))
     decision = request.form.get("decision", "")
-    if decision not in DECISIONS:
+    if decision not in DECISIONS or request.form.get("source_mode") == "unidentified":
         abort(400)
     # Сначала сопоставляем возврат с карточкой WMS. Это нужно сделать до
     # создания движения «забор»: иначе в историю и последующий документ 1С
@@ -898,22 +847,9 @@ def decide(return_id):
             selected = None
         if selected is not None and selected.code not in RETURN_WAREHOUSES:
             destination = selected
-    source_mode = request.form.get("source_mode", "sticker")
-    if source_mode == "unidentified":
-        try:
-            selected_source = Warehouse.query.filter_by(
-                id=int(request.form.get("source_warehouse_id", "")), is_active=True
-            ).first()
-        except (TypeError, ValueError):
-            selected_source = None
-        if selected_source is None or selected_source.code not in RETURN_SOURCE_CODES:
-            flash("Для товара без стикера выберите склад-источник", "danger")
-            return redirect(url_for("marketplace_returns.scan", mode="unidentified"))
-        source = selected_source
-    else:
-        source = _decision_source(record)
+    source = _decision_source(record)
     document = _return_document_for_route(source, destination, current_user)
-    _add_return_decision(record, decision, document, request.form.get("comment", ""))
+    _add_return_decision(record, decision, document)
     db.session.commit()
     flash(
         f"Решение сохранено: {DECISIONS[decision]}. Возврат добавлен в перемещение "
@@ -923,9 +859,8 @@ def decide(return_id):
     return redirect(url_for("marketplace_returns.scan"))
 
 
-def _add_return_decision(record, decision, document, comment=""):
+def _add_return_decision(record, decision, document):
     record.decision = decision
-    record.decision_comment = comment.strip() or None
     record.decided_at = datetime.utcnow()
     record.decided_by_id = current_user.id
     record.current_warehouse = document.to_warehouse
