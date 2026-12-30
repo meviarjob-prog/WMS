@@ -39,6 +39,7 @@
 {% if record %}
 <div class="card mb-3" style="max-width:900px"><div class="card-body">
   <h2 class="h6 text-break">{{ record.nomenclature.name if record.nomenclature else (record.product_name or 'Товар не сопоставлен') }}</h2>
+  {% if record.account %}<div class="small text-muted mb-1">{{ record.marketplace_label() }} · {{ record.account.name }}</div>{% endif %}
   <dl class="row mb-0">
     {% if record.sticker_code %}<dt class="col-sm-4">Стикер возврата</dt><dd class="col-sm-8 font-monospace">{{ record.sticker_code }}</dd>{% endif %}
     <dt class="col-sm-4">Причина возврата</dt><dd class="col-sm-8">{{ record.reason or '—' }}</dd>

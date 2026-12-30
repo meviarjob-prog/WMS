@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Кабинеты API для возвратов{% endblock %}
+{% macro account_fields(marketplace, account=none) %}
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="marketplace" value="{{ marketplace }}">
+  {% if account %}<input type="hidden" name="account_id" value="{{ account.id }}">{% endif %}
+  <label class="form-label">Название кабинета
+    <input class="form-control" name="name" value="{{ account.name if account else '' }}"
+           maxlength="120" required>
+  </label>
+  {% if marketplace == 'ozon' and not account %}
+  <label class="form-label">Client-Id Ozon
+    <input class="form-control" name="client_id" inputmode="numeric" pattern="[0-9]{1,32}" required>
+  </label>
+  {% endif %}
+  <label class="form-label">{{ 'API-Key Ozon' if marketplace == 'ozon' else 'Токен WB («Аналитика»)' }}
+    <input class="form-control" type="password" name="api_key" autocomplete="new-password" maxlength="8192"
+           {% if account %}placeholder="Оставьте пустым, чтобы сохранить ключ"{% else %}required{% endif %}>
+  </label>
+  <label class="form-label">Склад-отправитель
+    <select name="source_warehouse_id" class="form-select">
+      <option value="">Не выбран</option>
+      {% for warehouse in warehouses %}
+      <option value="{{ warehouse.id }}" {% if account and account.source_warehouse_id == warehouse.id %}selected{% endif %}>{{ warehouse.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="form-check">
+    <input type="checkbox" class="form-check-input" name="enabled" value="1"
+           {% if not account or account.enabled %}checked{% endif %}> Загружать возвраты
+  </label>
+{% endmacro %}
+
+{% block content %}
+<a href="{{ url_for('marketplace_returns.index') }}">К списку возвратов</a>
+<h1 class="h3 mt-2">Кабинеты API для возвратов</h1>
+<p>Для обработки возвратов дополнительного кабинета укажите его склад-отправитель.</p>
+<div class="d-flex flex-wrap gap-3 mb-3">
+  <a href="{{ url_for('integration_ozon.settings') }}">Основной кабинет Ozon</a>
+  <a href="{{ url_for('integration_wb.settings') }}">Основной кабинет WB</a>
+</div>
+{% for account in accounts %}
+<details class="card mb-2 p-3">
+  <summary>{{ 'Ozon' if account.marketplace == 'ozon' else 'WB' }} · {{ account.name }}{% if not account.enabled %} · импорт отключён{% endif %}</summary>
+  <form method="post" class="mt-2">
+    {{ account_fields(account.marketplace, account) }}
+    <button class="btn btn-primary mt-2">Сохранить</button>
+  </form>
+</details>
+{% endfor %}
+<div class="row g-2 mt-2">
+  {% for marketplace, label in [('ozon','Ozon'), ('wb','Wildberries')] %}
+  <div class="col-md-6">
+    <form method="post" class="card p-3 h-100">
+      <h2 class="h5">Добавить кабинет {{ label }}</h2>
+      {{ account_fields(marketplace) }}
+      <button class="btn btn-primary mt-2 align-self-start">Добавить</button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

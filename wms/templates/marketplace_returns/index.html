@@ -8,9 +8,12 @@
   </div>
   <div class="d-flex gap-2">
     <a class="btn btn-primary" href="{{ url_for('marketplace_returns.scan') }}">📱 Обработка через ТСД</a>
+    {% if current_user.is_admin %}
+    <a class="btn btn-outline-secondary" href="{{ url_for('marketplace_returns.accounts') }}">Кабинеты API</a>
+    {% endif %}
     {% if current_user.is_admin or current_user.role == 'developer' %}
     <form method="post" action="{{ url_for('marketplace_returns.manual_sync') }}">
-      <button class="btn btn-outline-primary">↻ Обновить из Ozon и WB</button>
+      <button class="btn btn-outline-primary">↻ {{ 'Обновить основные кабинеты' if accounts else 'Обновить из Ozon и WB' }}</button>
     </form>
     {% endif %}
   </div>
@@ -48,10 +51,30 @@
     {% else %}<div class="text-muted small">Синхронизация ещё не запускалась</div>{% endif %}
   </div></div></div>
   {% endfor %}
+  {% for account in accounts %}
+  {% set s = account_syncs[account.id] %}
+  <div class="col-md-6"><div class="card h-100"><div class="card-body py-2">
+    <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center">
+      <b>{{ 'Ozon' if account.marketplace == 'ozon' else 'WB' }} · {{ account.name }}</b>
+      {% if account.enabled and (current_user.is_admin or current_user.role == 'developer') %}
+      <form method="post" action="{{ url_for('marketplace_returns.manual_sync') }}">
+        <input type="hidden" name="account_id" value="{{ account.id }}">
+        <button class="btn btn-sm btn-outline-primary">Обновить</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if not account.enabled %}<div class="text-muted small">Импорт отключён</div>
+    {% elif s %}
+      <div class="text-muted small">{{ s.finished_at|msk if s.finished_at else s.started_at|msk }}</div>
+      {% if s.error %}<div class="text-danger small">{{ s.error }}</div>
+      {% else %}<div class="text-success small">Получено {{ s.received_count }}, новых {{ s.created_count }}</div>{% endif %}
+    {% else %}<div class="text-muted small">Синхронизация ещё не запускалась</div>{% endif %}
+  </div></div></div>
+  {% endfor %}
 </div>
 
 <form class="row g-2 mb-3" method="get">
-  <div class="col-md-5"><input class="form-control" name="q" value="{{ q }}" placeholder="Стикер, заказ, товар, артикул или штрихкод"></div>
+  <div class="col-lg-4"><input class="form-control" name="q" value="{{ q }}" placeholder="Стикер, заказ, товар, артикул или штрихкод"></div>
   <div class="col-md-2"><select class="form-select" name="marketplace">
     <option value="">Все площадки</option>
     <option value="wb" {% if selected_marketplace == 'wb' %}selected{% endif %}>Wildberries</option>
@@ -62,7 +85,25 @@
     <option value="archive" {% if state == 'archive' %}selected{% endif %}>Завершённые</option>
     <option value="all" {% if state == 'all' %}selected{% endif %}>Все</option>
   </select></div>
-  <div class="col-md-3"><button class="btn btn-outline-secondary">Найти</button> <a class="btn btn-link" href="{{ url_for('marketplace_returns.index') }}">Сбросить</a></div>
+  {% if accounts %}
+  <div class="col-md-4"><select class="form-select" name="account" aria-label="Кабинет">
+    <option value="">Все кабинеты</option>
+    <option value="main" {% if selected_account == 'main' %}selected{% endif %}>Основные кабинеты</option>
+    {% for account in accounts %}
+    <option value="{{ account.id }}" {% if selected_account == account.id|string %}selected{% endif %}>{{ account.marketplace|upper }} · {{ account.name }}</option>
+    {% endfor %}
+  </select></div>
+  {% endif %}
+  <div class="col-md-6 col-lg-4"><select class="form-select" name="address" aria-label="Адрес ПВЗ">
+    <option value="">Все адреса ПВЗ</option>
+    {% if selected_address and selected_address not in addresses %}
+    <option value="{{ selected_address }}" selected>{{ selected_address }}</option>
+    {% endif %}
+    {% for address in addresses %}
+    <option value="{{ address }}" {% if selected_address == address %}selected{% endif %}>{{ address }}</option>
+    {% endfor %}
+  </select></div>
+  <div class="col-auto"><button class="btn btn-outline-secondary">Найти</button> <a class="btn btn-link" href="{{ url_for('marketplace_returns.index') }}">Сбросить</a></div>
 </form>
 
 <div class="table-responsive"><table class="table table-sm table-hover align-top small"
@@ -72,7 +113,9 @@
   <tbody>
   {% for r in rows %}
   <tr>
-    <td><span class="badge {{ 'bg-primary' if r.marketplace == 'ozon' else '' }}"{% if r.marketplace == 'wb' %} style="background:#7c3aed"{% endif %}>{{ 'WB' if r.marketplace == 'wb' else r.marketplace_label() }}</span></td>
+    <td><span class="badge {{ 'bg-primary' if r.marketplace == 'ozon' else '' }}"{% if r.marketplace == 'wb' %} style="background:#7c3aed"{% endif %}>{{ 'WB' if r.marketplace == 'wb' else r.marketplace_label() }}</span>
+      {% if r.account %}<div class="small text-muted">{{ r.account.name }}</div>{% endif %}
+    </td>
     <td><div class="font-monospace">{{ r.sticker_code or '—' }}</div><small class="text-muted">заказ {{ r.order_number or '—' }}</small></td>
     <td><div class="fw-semibold lh-sm" style="font-size:.8rem">{{ r.nomenclature.name if r.nomenclature else (r.product_name or 'Товар не сопоставлен') }}</div>
       <div class="small">ШК: {{ r.product_barcode or '—' }}{% if r.size %} · размер {{ r.size }}{% endif %} · {{ r.quantity|qty }} шт.</div>

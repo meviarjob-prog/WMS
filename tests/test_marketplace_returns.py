@@ -1,4 +1,5 @@
 from datetime import datetime
+import base64
 import json
 import re
 from unittest.mock import patch
@@ -13,7 +14,9 @@ from wms.extensions import db
 from wms.models import (
     AppSetting,
     MarketplaceReturn,
+    MarketplaceReturnAccount,
     MarketplaceReturnMovement,
+    MarketplaceReturnSync,
     MovementDocument,
     Nomenclature,
     OzonArticleMapping,
@@ -387,10 +390,88 @@ def test_index_hides_returns_not_picked_up_from_pvz(client_logged_in, db):
     response = client_logged_in.get("/marketplace-returns/")
     assert response.status_code == 200
     assert "STICKER-1" not in response.get_data(as_text=True)
-
     client_logged_in.post(f"/marketplace-returns/{record.id}/pickup")
     response = client_logged_in.get("/marketplace-returns/")
     assert "STICKER-1" in response.get_data(as_text=True)
+
+
+def test_extra_cabinet_sync_keeps_returns_separate_and_filters_by_pvz(client_logged_in, db):
+    source = Warehouse(code="OZ-EXTRA", name="Склад второго кабинета", fulfillment_1c_name="Ozon второй")
+    db.session.add(source)
+    db.session.flush()
+    accounts = [
+        MarketplaceReturnAccount(
+            marketplace="ozon", name=f"Кабинет {i}", seller_id=str(i),
+            api_key=f"test-key-{i}", source_warehouse_id=source.id,
+        )
+        for i in (101, 102)
+    ]
+    db.session.add_all(accounts)
+    db.session.commit()
+    addresses = {101: "Черкесск, улица Лаара, 40", 102: "Щёлково, улица Центральная, 5"}
+
+    def api(client_id, api_key, **_):
+        i = int(client_id)
+        assert api_key == f"test-key-{i}"
+        return [{
+            "id": "same-external-id", "logistic": {"barcode": f"ii-{i}"},
+            "product": {"sku": 99, "name": f"Товар кабинета {i}"},
+            "visual": {"status": {"sys_name": "ReceivedBySeller"}, "change_moment": "2026-12-26T10:00:00Z"},
+            "place": {"name": f"Пункт {i}", "address": addresses[i]},
+        }]
+
+    with patch("wms.blueprints.marketplace_returns.fetch_returns_at_pickup_points", side_effect=api) as fetch:
+        for account in (*accounts, accounts[0]):
+            assert client_logged_in.post(
+                "/marketplace-returns/sync", data={"account_id": account.id}
+            ).status_code == 302
+        assert fetch.call_count == 3
+    records = {ret.account_id: ret for ret in MarketplaceReturn.query.all()}
+    assert len(records) == 2
+    assert MarketplaceReturnSync.query.filter_by(account_id=accounts[0].id).count() == 2
+    page = client_logged_in.get(
+        "/marketplace-returns/", query_string={"address": addresses[101]},
+    ).get_data(as_text=True)
+    assert f'value="{addresses[101]}" selected' in page
+    assert ">ii-101<" in page and ">ii-102<" not in page
+    assert "test-key-" not in page
+
+    ret = records[accounts[0].id]
+    assert client_logged_in.post(
+        f"/marketplace-returns/{ret.id}/decision", data={"decision": "foreign"},
+    ).status_code == 302
+    document = MovementDocument.query.one()
+    assert document.from_warehouse_id == source.id
+    assert document.to_warehouse.name == "Чужой"
+
+
+def test_admin_can_add_accounts_without_echoing_api_keys(client_logged_in, db):
+    url = "/marketplace-returns/accounts"
+    admin = User.query.filter_by(is_admin=True).first()
+    with client_logged_in.session_transaction() as session:
+        session["_user_id"] = str(admin.id)
+    assert client_logged_in.get(url).status_code == 200
+    with client_logged_in.session_transaction() as session:
+        csrf = session["marketplace_return_accounts_token"]
+    token_payload = base64.urlsafe_b64encode(json.dumps({
+        "sid": "test-seller", "s": 1 << 2, "exp": 2147483647,
+    }).encode()).decode().rstrip("=")
+    forms = [
+        {"marketplace": "wb", "name": "Второй WB", "api_key": f"header.{token_payload}.signature"},
+        {"marketplace": "ozon", "name": "Второй Ozon", "api_key": "test-ozon-key", "client_id": "567"},
+    ]
+    for form in forms:
+        assert client_logged_in.post(url, data={**form, "token": csrf, "enabled": "1"}).status_code == 302
+    page = client_logged_in.get(url).get_data(as_text=True)
+    for form in forms:
+        assert form["name"] in page
+        assert form["api_key"] not in page
+    assert MarketplaceReturnAccount.query.count() == 2
+    duplicate = client_logged_in.post(
+        url, data={**forms[0], "token": csrf, "enabled": "1"}, follow_redirects=True
+    )
+    assert "Кабинет этого продавца уже добавлен" in duplicate.get_data(as_text=True)
+    assert MarketplaceReturnAccount.query.count() == 2
 
 
 def test_pickup_rejects_return_no_longer_at_pickup_point(client_logged_in, db):

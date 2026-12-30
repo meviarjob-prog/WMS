@@ -12,13 +12,15 @@ import click
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 from flask_login import current_user
 from itsdangerous import BadData, URLSafeTimedSerializer
-from sqlalchemy import func, or_
+from sqlalchemy import false, func, or_
+from sqlalchemy.orm import joinedload
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from ..extensions import db
 from ..models import (
     MarketplaceReturn,
+    MarketplaceReturnAccount,
     MarketplaceReturnMovement,
     MarketplaceReturnSync,
     MovementDocument,
@@ -37,7 +39,7 @@ from ..utils.wb_api import (
 from ..utils.numbering import next_number
 from ..utils.timezone import to_moscow
 from .integration_ozon import get_ozon_credentials
-from .integration_wb import get_wb_token
+from .integration_wb import describe_token, get_wb_token
 
 bp = Blueprint("marketplace_returns", __name__)
 
@@ -153,6 +155,8 @@ def _warehouse_for_return(code, name, aliases=()):
 
 
 def _decision_source(record):
+    if record.account_id is not None:
+        return record.account.source_warehouse if record.account else None
     ensure_sticker_source_warehouses()
     if record.marketplace == "wb":
         return _warehouse_for_return(
@@ -384,7 +388,7 @@ def _ozon_normalized(row):
     }
 
 
-def _upsert_rows(marketplace, rows, normalizer, *, received_since=None):
+def _upsert_rows(marketplace, rows, normalizer, *, received_since=None, account_id=None):
     now = datetime.utcnow()
     created = updated = 0
     for source in rows:
@@ -398,11 +402,16 @@ def _upsert_rows(marketplace, rows, normalizer, *, received_since=None):
         ):
             continue
         external_id = data.pop("external_id")
+        if account_id is not None:
+            prefix = f"account:{account_id}:"
+            if len(prefix + external_id) > 160:
+                external_id = hashlib.sha256(external_id.encode("utf-8")).hexdigest()
+            external_id = prefix + external_id
         record = MarketplaceReturn.query.filter_by(
             marketplace=marketplace, external_id=external_id
         ).first()
         if record is None:
-            record = MarketplaceReturn(marketplace=marketplace, external_id=external_id)
+            record = MarketplaceReturn(marketplace=marketplace, external_id=external_id, account_id=account_id)
             db.session.add(record)
             created += 1
         else:
@@ -443,16 +452,20 @@ def _upsert_rows(marketplace, rows, normalizer, *, received_since=None):
     return created, updated
 
 
-def _sync_one(marketplace):
+def _sync_one(marketplace, account=None):
+    account_id = account.id if account else None
+    label = account.name if account else marketplace.upper()
     today = datetime.now(_MOSCOW_TZ).date()
     if today < RETURNS_SYNC_START:
-        return {"ok": True, "marketplace": marketplace, "received": 0, "created": 0}
-    log = MarketplaceReturnSync(marketplace=marketplace)
+        return {"ok": True, "marketplace": marketplace, "label": label, "received": 0, "created": 0}
+    log = MarketplaceReturnSync(marketplace=marketplace, account_id=account_id)
     db.session.add(log)
     db.session.commit()
     try:
+        if account and account.seller_id == _primary_seller_id(marketplace):
+            raise ValueError("Кабинет уже подключён как основной.")
         if marketplace == "wb":
-            token = get_wb_token()
+            token = account.api_key if account else get_wb_token()
             if not token:
                 raise WbApiError("токен WB API не настроен")
             rows = fetch_wb_returns_at_pickup_points(
@@ -460,7 +473,7 @@ def _sync_one(marketplace):
             )
             normalizer = _wb_normalized
         elif marketplace == "ozon":
-            client_id, api_key = get_ozon_credentials()
+            client_id, api_key = (account.seller_id, account.api_key) if account else get_ozon_credentials()
             if not client_id or not api_key:
                 raise OzonApiError("Client-Id или Api-Key Ozon не настроены")
             rows = fetch_returns_at_pickup_points(
@@ -470,26 +483,33 @@ def _sync_one(marketplace):
         else:
             raise ValueError(f"Неизвестный маркетплейс: {marketplace}")
         created, updated = _upsert_rows(
-            marketplace, rows, normalizer, received_since=_RETURNS_CUTOFF_UTC
+            marketplace, rows, normalizer, received_since=_RETURNS_CUTOFF_UTC, account_id=account_id
         )
         log.received_count = created + updated
         log.created_count = created
         log.updated_count = updated
         log.finished_at = datetime.utcnow()
         db.session.commit()
-        return {"ok": True, "marketplace": marketplace, "received": created + updated, "created": created}
+        return {"ok": True, "marketplace": marketplace, "label": label,
+                "received": created + updated, "created": created}
     except Exception as exc:
+        message = str(exc)
+        if account and account.api_key:
+            message = message.replace(account.api_key, "[скрыто]")
         db.session.rollback()
         log = db.session.get(MarketplaceReturnSync, log.id)
-        log.error = str(exc)[:2000]
+        log.error = message[:2000]
         log.finished_at = datetime.utcnow()
         db.session.commit()
-        return {"ok": False, "marketplace": marketplace, "error": str(exc)}
+        return {"ok": False, "marketplace": marketplace, "label": label, "error": log.error}
 
 
 def sync_marketplace_returns():
     ensure_return_warehouses()
-    return [_sync_one("wb"), _sync_one("ozon")]
+    results = [_sync_one("wb"), _sync_one("ozon")]
+    for account in MarketplaceReturnAccount.query.filter_by(enabled=True).order_by(MarketplaceReturnAccount.id):
+        results.append(_sync_one(account.marketplace, account))
+    return results
 
 
 @bp.cli.command("sync")
@@ -570,11 +590,101 @@ def _pickup_address(location):
     return ", ".join(parts)
 
 
+def _account_rows():
+    return MarketplaceReturnAccount.query.order_by(
+        MarketplaceReturnAccount.marketplace, MarketplaceReturnAccount.name,
+    ).all()
+
+
+def _primary_seller_id(marketplace):
+    if marketplace == "wb":
+        token = get_wb_token()
+        return (describe_token(token) or {}).get("seller_id") if token else None
+    client_id, _ = get_ozon_credentials()
+    return str(int(client_id)) if client_id and re.fullmatch(r"[0-9]+", client_id) else client_id
+
+
+@bp.route("/accounts", methods=["GET", "POST"])
+def accounts():
+    if not current_user.is_admin:
+        abort(403)
+    if request.method == "POST":
+        expected = session.get("marketplace_return_accounts_token")
+        supplied = request.form.get("token", "")
+        if not expected or not hmac.compare_digest(expected.encode(), supplied.encode()):
+            abort(400)
+        try:
+            _save_return_account()
+        except ValueError as exc:
+            db.session.rollback()
+            flash(str(exc), "warning")
+        except IntegrityError:
+            db.session.rollback()
+            flash("Кабинет этого продавца уже добавлен.", "warning")
+        else:
+            flash("Кабинет сохранён.", "success")
+        return redirect(url_for("marketplace_returns.accounts"))
+    token = session.get("marketplace_return_accounts_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["marketplace_return_accounts_token"] = token
+    warehouses = Warehouse.query.filter_by(is_active=True).order_by(Warehouse.name).all()
+    return render_template(
+        "marketplace_returns/accounts.html", accounts=_account_rows(), warehouses=warehouses, token=token,
+    )
+
+
+def _save_return_account():
+    account_id = request.form.get("account_id", type=int)
+    account = MarketplaceReturnAccount.query.get_or_404(account_id) if account_id is not None else None
+    marketplace = account.marketplace if account else request.form.get("marketplace", "")
+    name = request.form.get("name", "").strip()
+    key = request.form.get("api_key", "").strip()
+    if marketplace not in ("ozon", "wb") or not 1 <= len(name) <= 120 or len(key) > 8192:
+        raise ValueError("Укажите площадку, название и корректный API-ключ.")
+    if not account and not key:
+        raise ValueError("Введите API-ключ кабинета.")
+    if marketplace == "wb" and key:
+        key = "".join(key.split())
+        info = describe_token(key) or {}
+        seller_id = info.get("seller_id")
+        if not seller_id or len(seller_id) > 100 or not info.get("has_analytics") or info.get("test"):
+            raise ValueError("Для Wildberries нужен рабочий токен продавца с категорией «Аналитика».")
+        if info["expires"] and info["expires"] <= datetime.utcnow():
+            raise ValueError("Срок действия токена Wildberries истёк.")
+    elif marketplace == "ozon" and not account:
+        client_id = request.form.get("client_id", "").strip()
+        if not re.fullmatch(r"[0-9]{1,32}", client_id) or not int(client_id):
+            raise ValueError("Укажите числовой Client-Id кабинета Ozon.")
+        seller_id = str(int(client_id))
+    else:
+        seller_id = account.seller_id
+    if account is not None and account.seller_id != seller_id:
+        raise ValueError("Новый ключ принадлежит другому кабинету. Добавьте его отдельно.")
+    if seller_id == _primary_seller_id(marketplace):
+        raise ValueError("Этот кабинет уже настроен как основной.")
+
+    warehouse_id = request.form.get("source_warehouse_id", type=int)
+    if warehouse_id is not None and not Warehouse.query.filter_by(id=warehouse_id, is_active=True).first():
+        raise ValueError("Выберите действующий склад-отправитель.")
+    if account is None:
+        account = MarketplaceReturnAccount(marketplace=marketplace, seller_id=seller_id)
+        db.session.add(account)
+    account.name = name
+    if key:
+        account.api_key = key
+    account.enabled = request.form.get("enabled") == "1"
+    account.source_warehouse_id = warehouse_id
+    db.session.commit()
+
+
 @bp.route("/")
 def index():
     state = request.args.get("state", "active")
     marketplace = request.args.get("marketplace", "")
     q = request.args.get("q", "").strip()
+    selected_account = request.args.get("account", "")
+    selected_address = request.args.get("address", "").strip()
     # Рабочий раздел показывает только возвраты, которые уже фактически
     # забрали из ПВЗ. Строки «в пути/готов к выдаче/ожидает забора» могут
     # оставаться в истории синхронизации, но не попадают в этот список.
@@ -590,6 +700,17 @@ def index():
         query = query.filter(MarketplaceReturn.is_active.is_(False))
     if marketplace in ("wb", "ozon"):
         query = query.filter_by(marketplace=marketplace)
+    if selected_account == "main":
+        query = query.filter(MarketplaceReturn.account_id.is_(None))
+    elif re.fullmatch(r"[0-9]{1,10}", selected_account):
+        query = query.filter_by(account_id=int(selected_account))
+    addresses = {}
+    for (raw_address,) in query.with_entities(MarketplaceReturn.pickup_point).distinct():
+        if address := _pickup_address(raw_address):
+            addresses.setdefault(address, []).append(raw_address)
+    if selected_address:
+        raw_addresses = addresses.get(selected_address)
+        query = query.filter(MarketplaceReturn.pickup_point.in_(raw_addresses) if raw_addresses else false())
     if q:
         like = f"%{q}%"
         query = query.filter(or_(
@@ -600,12 +721,20 @@ def index():
             MarketplaceReturn.offer_id.ilike(like),
             MarketplaceReturn.product_barcode.ilike(like),
         ))
-    rows = query.order_by(MarketplaceReturn.expires_at.asc(), MarketplaceReturn.id.desc()).limit(1000).all()
+    rows = query.options(joinedload(MarketplaceReturn.account)).order_by(
+        MarketplaceReturn.expires_at.asc(), MarketplaceReturn.id.desc(),
+    ).limit(1000).all()
     syncs = {}
     for name in ("wb", "ozon"):
-        syncs[name] = MarketplaceReturnSync.query.filter_by(marketplace=name).order_by(
+        syncs[name] = MarketplaceReturnSync.query.filter_by(marketplace=name, account_id=None).order_by(
             MarketplaceReturnSync.id.desc()
         ).first()
+    account_rows = _account_rows()
+    account_syncs = {
+        account.id: MarketplaceReturnSync.query.filter_by(account_id=account.id)
+        .order_by(MarketplaceReturnSync.id.desc()).first()
+        for account in account_rows
+    }
     purge_token = None
     if current_user.is_admin or current_user.role == "developer":
         purge_token = session.get("marketplace_returns_purge_token")
@@ -616,6 +745,8 @@ def index():
         "marketplace_returns/index.html", rows=rows, state=state,
         selected_marketplace=marketplace, q=q, syncs=syncs,
         pickup_addresses={row.id: _pickup_address(row.pickup_point) for row in rows},
+        addresses=sorted(addresses, key=str.casefold), selected_address=selected_address,
+        accounts=account_rows, account_syncs=account_syncs, selected_account=selected_account,
         purge_token=purge_token, sync_start=RETURNS_SYNC_START,
     )
 
@@ -642,15 +773,21 @@ def warehouse_stock(warehouse_id):
 def manual_sync():
     if not (current_user.is_admin or current_user.role == "developer"):
         abort(403)
-    results = sync_marketplace_returns()
+    ensure_return_warehouses()
+    account_id = request.form.get("account_id", type=int)
+    if account_id is None:
+        results = [_sync_one("wb"), _sync_one("ozon")]
+    else:
+        account = MarketplaceReturnAccount.query.filter_by(id=account_id, enabled=True).first_or_404()
+        results = [_sync_one(account.marketplace, account)]
     for result in results:
         if result["ok"]:
             flash(
-                f"{result['marketplace'].upper()}: получено {result['received']}, новых {result['created']}",
+                f"{result['label']}: получено {result['received']}, новых {result['created']}",
                 "success",
             )
         else:
-            flash(f"{result['marketplace'].upper()}: {result['error']}", "danger")
+            flash(f"{result['label']}: {result['error']}", "danger")
     return redirect(url_for("marketplace_returns.index"))
 
 
@@ -717,13 +854,22 @@ def _find_by_scan(code):
             sticker_match,
             MarketplaceReturn.tracking_number == code,
             MarketplaceReturn.external_id == code,
+            MarketplaceReturn.external_id.endswith(f":{code}", autoescape=True),
             MarketplaceReturn.posting_number == code,
             MarketplaceReturn.product_barcode == code,
             MarketplaceReturn.offer_id == code,
             MarketplaceReturn.marketplace_product_id == code,
         ),
     )
-    return query.order_by(sticker_match.desc(), MarketplaceReturn.id.desc()).first()
+    exact = query.filter(sticker_match)
+    if exact.with_entities(MarketplaceReturn.account_id).distinct().limit(2).count() > 1:
+        raise ValueError("Этот стикер найден в нескольких кабинетах. Проверьте номер отправления.")
+    record = exact.order_by(MarketplaceReturn.id.desc()).first()
+    if record is None:
+        if query.with_entities(MarketplaceReturn.account_id).distinct().limit(2).count() > 1:
+            raise ValueError("Код найден в нескольких кабинетах. Сканируйте стикер конкретного возврата.")
+        record = query.order_by(MarketplaceReturn.id.desc()).first()
+    return record
 
 
 def _gs1_unit_key(code):
@@ -782,7 +928,11 @@ def scan():
                 return redirect(url_for("marketplace_returns.scan"))
             record = matches[0]
         else:
-            record = _find_by_scan(code)
+            try:
+                record = _find_by_scan(code)
+            except ValueError as exc:
+                flash(str(exc), "warning")
+                return redirect(url_for("marketplace_returns.scan"))
         if record is None and submitted and re.fullmatch(r"[0-9]{15,24}", code):
             return _open_return_box(code)
         if record is None:
@@ -827,6 +977,10 @@ def decide(return_id):
     decision = request.form.get("decision", "")
     if decision not in SORT_ACTIONS or request.form.get("source_mode") == "unidentified":
         abort(400)
+    source = _decision_source(record)
+    if record.account_id is not None and (source is None or not source.is_active):
+        flash("Настройте склад-отправитель этого кабинета перед обработкой возврата.", "warning")
+        return redirect(url_for("marketplace_returns.scan", barcode=record.sticker_code))
     # Сначала сопоставляем возврат с карточкой WMS. Это нужно сделать до
     # создания движения «забор»: иначе в историю и последующий документ 1С
     # попадёт только название маркетплейса.
@@ -866,7 +1020,6 @@ def decide(return_id):
             selected = None
         if selected is not None and selected.code not in RETURN_WAREHOUSES:
             destination = selected
-    source = _decision_source(record)
     document = _return_document_for_route(source, destination, current_user)
     _add_return_decision(record, decision, document)
     db.session.commit()

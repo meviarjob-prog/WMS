@@ -40,17 +40,22 @@ def describe_token(token):
         payload_b64 = token.split(".")[1]
         payload_b64 += "=" * (-len(payload_b64) % 4)
         payload = json.loads(base64.urlsafe_b64decode(payload_b64))
-    except (IndexError, ValueError):
+        if not isinstance(payload, dict):
+            return None
+        scope = int(payload.get("s") or 0)
+        exp = payload.get("exp")
+        expires = datetime.utcfromtimestamp(exp) if exp else None
+    except (IndexError, ValueError, TypeError, OverflowError, OSError):
         return None
-    scope = int(payload.get("s") or 0)
-    exp = payload.get("exp")
+    token_type = payload.get("acc")
     return {
-        "type": _TOKEN_TYPES.get(payload.get("acc"), "неизвестный"),
+        "type": _TOKEN_TYPES.get(token_type if isinstance(token_type, int) else None, "неизвестный"),
         "categories": [name for bit, name in _SCOPE_BITS.items() if scope >> bit & 1],
         "has_supplies": bool(scope >> SUPPLIES_BIT & 1),
         "has_analytics": bool(scope >> ANALYTICS_BIT & 1),
         "read_only": bool(scope >> READ_ONLY_BIT & 1),
-        "expires": datetime.utcfromtimestamp(exp) if exp else None,
+        "expires": expires,
+        "seller_id": payload.get("sid") if isinstance(payload.get("sid"), str) else None,
         "test": bool(payload.get("t")),
     }
 

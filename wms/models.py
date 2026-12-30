@@ -473,6 +473,24 @@ class Nomenclature(db.Model):
         return f"<Nomenclature {self.sku} {self.name}>"
 
 
+class MarketplaceReturnAccount(db.Model):
+    """Дополнительный кабинет для импорта возвратов."""
+
+    __tablename__ = "marketplace_return_accounts"
+    __table_args__ = (
+        db.UniqueConstraint("marketplace", "seller_id", name="uq_marketplace_return_account_seller"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    marketplace = db.Column(db.String(20), nullable=False)
+    seller_id = db.Column(db.String(100), nullable=False)
+    name = db.Column(db.String(120), nullable=False)
+    api_key = db.Column(db.Text, nullable=False)
+    enabled = db.Column(db.Boolean, nullable=False, default=True)
+    source_warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id"), nullable=True)
+    source_warehouse = db.relationship("Warehouse")
+
+
 class MarketplaceReturn(db.Model):
     """Возврат, который маркетплейс уже доставил в ПВЗ и продавец может
     забрать. Это отдельный оперативный остаток: до решения кладовщика он не
@@ -489,6 +507,7 @@ class MarketplaceReturn(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     marketplace = db.Column(db.String(20), nullable=False, index=True)
+    account_id = db.Column(db.Integer, db.ForeignKey("marketplace_return_accounts.id"), nullable=True)
     external_id = db.Column(db.String(160), nullable=False)
     sticker_code = db.Column(db.String(160), nullable=True, index=True)
     tracking_number = db.Column(db.String(160), nullable=True, index=True)
@@ -531,6 +550,7 @@ class MarketplaceReturn(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     nomenclature = db.relationship("Nomenclature")
+    account = db.relationship("MarketplaceReturnAccount")
     current_warehouse = db.relationship("Warehouse", foreign_keys=[current_warehouse_id])
     picked_up_by = db.relationship("User", foreign_keys=[picked_up_by_id])
     decided_by = db.relationship("User", foreign_keys=[decided_by_id])
@@ -615,6 +635,7 @@ class MarketplaceReturnSync(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     marketplace = db.Column(db.String(20), nullable=False, index=True)
+    account_id = db.Column(db.Integer, db.ForeignKey("marketplace_return_accounts.id"), nullable=True)
     started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     finished_at = db.Column(db.DateTime, nullable=True)
     received_count = db.Column(db.Integer, nullable=False, default=0)
