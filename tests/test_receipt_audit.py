@@ -129,17 +129,17 @@ def test_shortage_with_missing_box_returns_it_and_trims_other(db, client_logged_
     assert doc.lines.count() == 2
 
 
-def test_identified_surplus_is_applied_and_added_to_box(db, client_logged_in):
+def test_identified_surplus_is_applied_without_touching_boxes(db, client_logged_in):
     sender, ozon, (hat, sweater) = _setup_world()
     doc, boxes = _make_doc("AU-3", sender, ozon, [{hat: 10}])
     html = _check(client_logged_in, [(_report([(boxes[0][1], hat, 10, 12)]), "x.xlsx")]).get_data(as_text=True)
-    assert "Исправим автоматически: 1" in html and "Принять излишек и добавить в короб" in html
+    assert "Исправим автоматически: 1" in html and "Принять излишек, короба не меняются" in html
     assert "table-warning" in html and "+2" in html
 
     client_logged_in.post("/movement-audit/apply", data={"plan": json.dumps(_plan(html))})
     doc = MovementDocument.query.get(doc.id)
     assert doc.received_at is not None
-    assert BoxItem.query.filter_by(box_id=boxes[0][0].id).first().qty == 12
+    assert BoxItem.query.filter_by(box_id=boxes[0][0].id).first().qty == 10
 
 
 def test_surplus_cannot_be_raised_by_editing_plan(db, client_logged_in):

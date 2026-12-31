@@ -42,7 +42,7 @@
 {% endif %}
 
 <div class="card p-3 mb-3 border-info">
-  <h5>➕ Принято с излишком — излишек добавлен в короб ({{ surplus_accepted | length }})</h5>
+  <h5>➕ Принято с излишком, короба не менялись ({{ surplus_accepted | length }})</h5>
   {% if surplus_accepted %}
     {% for entry in surplus_accepted %}
       <div class="border rounded p-2 mb-2">
@@ -65,7 +65,7 @@
             <span class="badge bg-success">✅ Принято</span>
           {% elif entry.sig %}
             <form method="post" action="{{ url_for('movement.receive_ozon_confirm', doc_id=entry.doc.id) }}" class="mb-0"
-                  onsubmit="return confirm('Принять {{ entry.doc.number }} по данным Ozon из таблицы? Недостача спишется из коробов, излишек добавится в короб.');">
+                  onsubmit="return confirm('Принять {{ entry.doc.number }} по данным Ozon из таблицы? Короба не изменятся, расхождение запишется в документ.');">
               <input type="hidden" name="rows" value="{{ entry.rows_json }}">
               <input type="hidden" name="sig" value="{{ entry.sig }}">
               <input type="hidden" name="return_to" value="{{ return_to }}">

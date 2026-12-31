@@ -106,6 +106,11 @@ def test_receipt_with_surplus_in_box_is_corrected_in_place(world, client):
     from wms.blueprints.movement import _accept_with_identified_surplus, _expected_qty_by_nomenclature
 
     _accept_with_identified_surplus(doc, _expected_qty_by_nomenclature(doc), {a.id: 16, b.id: 4})
+    assert sum(i.qty for box in boxes for i in box.items) == 19  # приемка коробов не меняет
+    # до 01.01.2027 излишек дописывался в короб — такие приемки в базе остались
+    next(i for box in boxes for i in box.items if i.nomenclature_id == a.id).qty += 1
+    doc.receipt_from_act = True
+    db.session.commit()
     [row] = client.get(f"{URL}/acceptances", headers=HEAD).get_json()["documents"]
     assert row["blocked"] == ""
     shortages = Warehouse.query.filter_by(code="SHORTAGES").first()

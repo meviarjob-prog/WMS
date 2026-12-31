@@ -2993,7 +2993,7 @@ def receive_via_ozon_api(doc_id):
         _, _, total_received_qty = _accept_with_identified_surplus(doc, expected, totals)
         flash(
             f"Перемещение {doc.number} принято по данным {mp_label} API — {total_received_qty:g} шт., "
-            f"{_discrepancy_summary(doc)}; излишек добавлен в короб и списан с остатка отправителя.",
+            f"{_discrepancy_summary(doc)}; короба не менялись, излишек списан с остатка отправителя.",
             "success",
         )
         return redirect(url_for("movement.detail", doc_id=doc.id))
@@ -3119,33 +3119,16 @@ def _is_identified_surplus_only(mismatches):
 
 
 def _accept_with_identified_surplus(doc, expected, totals):
-    """Приемка по количествам Ozon (totals). Недостачу _apply_receive
-    списывает из коробов как обычно. Приемка с излишком (см. чат: "если товар принят излишком — добавить
-    его, если его можно идентифицировать"). Излишек добавляется в короб
-    перемещения (в тот, где этот товар уже есть, иначе в последний) и,
+    """Приемка по количествам маркетплейса (totals), в том числе с излишком
+    опознанного товара. Состав коробов не меняется: в коробах остается то,
+    что отправили, а излишек и недовоз — это расхождение документа. Излишек,
     как и при ручной приемке, списывается с неразмещенного остатка
-    отправителя; расхождение записывается. receipt_from_act — чтобы
-    «Вернуть в работу» снял добавленное из коробов обратно."""
-    lines = doc.lines.order_by(MovementLine.id.asc()).all()
+    отправителя. Отгрузка в 1С заново не выгружается
+    (composition_changed_at не трогаем)."""
     full_expected = dict(expected)
-    for nomenclature_id, got_qty in totals.items():
-        expected_qty = full_expected.setdefault(nomenclature_id, 0)
-        excess = got_qty - expected_qty
-        if excess <= 0 or not lines:
-            continue
-        target = None
-        for line in reversed(lines):
-            target = BoxItem.query.filter_by(box_id=line.box_id, nomenclature_id=nomenclature_id).first()
-            if target is not None:
-                break
-        if target is not None:
-            target.qty += excess
-        else:
-            db.session.add(BoxItem(box_id=lines[-1].box_id, nomenclature_id=nomenclature_id, qty=excess))
+    for nomenclature_id in totals:
+        full_expected.setdefault(nomenclature_id, 0)
     received = {nid: totals.get(nid, 0) for nid in full_expected}
-    doc.receipt_from_act = True
-    if doc.synced_to_1c_at is not None:
-        doc.composition_changed_at = datetime.utcnow()
     return _apply_receive(doc, full_expected, received)
 
 
@@ -3521,8 +3504,8 @@ def _ozon_rows_signature(doc_id, rows):
 @bp.route("/<int:doc_id>/receive/ozon-confirm", methods=["POST"])
 def receive_ozon_confirm(doc_id):
     """Кнопка «Подтвердить приемку» в результате массовой проверки: принять
-    перемещение ровно по данным Ozon, показанным в таблице (недостача
-    списывается из коробов, излишек добавляется в короб и списывается с
+    перемещение ровно по данным Ozon, показанным в таблице (короба не
+    меняются, расхождение записывается в документ, излишек списывается с
     остатка отправителя). Если состав коробов изменился после проверки —
     не принимаем, нужно проверить заново."""
     return_to = request.form.get("return_to") or ""
@@ -3705,7 +3688,7 @@ def receive_review_run():
     документов (doc_ids в форме): что сошлось полностью по данным Ozon API
     — принимает как есть; где недостача ровно на один короб — вернет этот
     короб и примет остальное; где только излишек опознанного товара —
-    добавит его в короб и примет (если такой же недостачи нет в другом
+    примет, не меняя коробов (если такой же недостачи нет в другом
     перемещении); все прочее (недостача вместе с излишком, неоднозначная
     недостача, ошибки API) — в список на ручную проверку, с подсказкой при
     похожем расхождении в другом перемещении (см. _annotate_possible_mixups).
