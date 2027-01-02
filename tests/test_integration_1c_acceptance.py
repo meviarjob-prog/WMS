@@ -192,3 +192,33 @@ def test_receipt_with_returned_box_keeps_box_at_sender(world, client):
     assert boxes[1].warehouse_id == main.id and doc.receipt_returned_boxes == boxes[1].box_number
     assert [_stock(shortages, n) for n in (a, b)] == [6, 3]
     assert (doc.total_sent_qty(), doc.total_received_qty()) == (19, 10)
+
+
+def test_surplus_after_recount_keeps_stock(world, client):
+    """Склад пересчитали целиком после отправки: излишек старой приемки его остаток не меняет."""
+    from datetime import datetime, timedelta
+
+    from wms.models import InventoryDocument, Zone
+
+    doc, boxes, (a, b, _), main = world
+    _legacy(doc, a, boxes[0], 15, 12)
+    doc.shipped_at = datetime.utcnow() - timedelta(days=5)
+    zone = Zone(warehouse_id=main.id, code="A")
+    db.session.add(zone)
+    db.session.flush()
+    count = InventoryDocument(number="INV-1", warehouse_id=main.id, status="completed",
+                              completed_at=datetime.utcnow(), zone_id=zone.id)
+    db.session.add(count)
+    db.session.commit()
+
+    def settled():
+        return client.get(f"{URL}/acceptances", headers=HEAD).get_json()["documents"][0]["stock_settled"]
+
+    assert settled() is False  # посчитали только один ряд
+    count.zone_id = None
+    db.session.commit()
+    assert settled() is True
+    assert _save(client, [(a, 12), (b, 7)], seen=16).status_code == 200
+    assert _stock(main, b) == 1  # 3 лишних шарфа с остатка не списаны
+    assert _save(client, [(a, 12), (b, 4)], seen=19).status_code == 200
+    assert _stock(main, b) == 1

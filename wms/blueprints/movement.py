@@ -18,6 +18,7 @@ from ..models import (
     Box,
     BoxItem,
     Cell,
+    InventoryDocument,
     CELL_CAPACITY,
     MovementCargoPlace,
     MovementDocument,
@@ -2507,6 +2508,27 @@ def _receipt_touched_boxes(doc):
     )
 
 
+def recounted_after(docs):
+    """id перемещений, после отправки которых склад-отправитель пересчитали
+    целиком. Его остаток уже равен факту, и излишек старой приемки второй раз
+    с него списывать нельзя. Пересчет одной ячейки или ряда не считается."""
+    last = dict(
+        db.session.query(InventoryDocument.warehouse_id, func.max(InventoryDocument.completed_at))
+        .filter(
+            InventoryDocument.status == "completed",
+            InventoryDocument.cell_id.is_(None),
+            InventoryDocument.zone_id.is_(None),
+        )
+        .group_by(InventoryDocument.warehouse_id)
+    )
+    found = set()
+    for doc in docs:
+        sent_at, counted_at = doc.shipped_at or doc.completed_at, last.get(doc.from_warehouse_id)
+        if sent_at and counted_at and counted_at > sent_at:
+            found.add(doc.id)
+    return found
+
+
 def _shift_box_qty(doc, nomenclature_id, delta):
     """Добавить товар в доехавшие короба перемещения или убрать из них."""
     lines = [line for line in doc.lines.order_by(MovementLine.id.asc()).all() if not line.not_delivered]
@@ -2544,6 +2566,7 @@ def _correct_receipt_in_place(doc, received):
     kept = _expected_qty_by_nomenclature(doc)
     rows = {d.nomenclature_id: d for d in doc.discrepancies}
     legacy = doc.receipt_changed_boxes is not False
+    recounted = doc.id in recounted_after([doc])
 
     def in_box(expected_qty, received_qty):
         return received_qty if doc.receipt_from_act else min(expected_qty, received_qty)
@@ -2566,7 +2589,9 @@ def _correct_receipt_in_place(doc, received):
         _adjust_shortage_stock(nomenclature_id, was - now)
         excess_was, excess_now = max(was - expected_qty, 0), max(now - expected_qty, 0)
         taken = (excess_was if row is None or row.stock_taken is None else row.stock_taken) if excess_was else 0
-        if excess_now > excess_was:
+        if recounted:
+            taken = min(taken, excess_now)
+        elif excess_now > excess_was:
             more = excess_now - excess_was
             free = max(UnplacedStock.available(doc.from_warehouse_id, nomenclature_id), 0)
             UnplacedStock.consume(doc.from_warehouse_id, nomenclature_id, more)

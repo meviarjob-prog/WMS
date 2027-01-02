@@ -1102,8 +1102,9 @@ def _acceptance_payloads(docs):
     приемку нельзя записать или поправить через обмен. Состав читаем одним
     запросом на пачку: за 90 дней здесь больше тысячи перемещений."""
     from ..models import BoxItem, MovementLine, MovementReceiptDiscrepancy
-    from .movement import external_receipt_block
+    from .movement import _receipt_touched_boxes, external_receipt_block, recounted_after
 
+    recounted = recounted_after(docs)
     sent, kept, returned = {}, {}, set()
     fixed = {}
     for start in range(0, len(docs), 500):
@@ -1142,6 +1143,8 @@ def _acceptance_payloads(docs):
             "received_at": _api_time(doc.received_at),
             "source": doc.receipt_source,
             "blocked": external_receipt_block(doc, got, doc.id in returned),
+            # True — излишек при правке с остатка отправителя не спишется
+            "stock_settled": bool(doc.received_at and doc.id in recounted and _receipt_touched_boxes(doc)),
             "lines": [
                 {"barcode": names[nid].barcode, "barcode2": names[nid].barcode2, "name": names[nid].name,
                  "sent": float(out.get(nid, 0)), "received": float(got.get(nid, 0)) if doc.received_at else None}
