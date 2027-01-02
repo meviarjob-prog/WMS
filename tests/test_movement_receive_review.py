@@ -465,7 +465,7 @@ def test_uses_short_timeout_and_retries_not_ozon_api_defaults(mock_orders, mock_
 
 @patch("wms.blueprints.movement.fetch_supply_act_items")
 @patch("wms.blueprints.movement.fetch_supply_orders")
-def test_identified_surplus_is_accepted_and_added_to_box(mock_orders, mock_items, db, client_logged_in):
+def test_identified_surplus_is_accepted_without_touching_boxes(mock_orders, mock_items, db, client_logged_in):
     from wms.models import MovementReceiptDiscrepancy, UnplacedStock
 
     sender, dest = _warehouses(21)
@@ -483,16 +483,16 @@ def test_identified_surplus_is_accepted_and_added_to_box(mock_orders, mock_items
 
     resp = client_logged_in.post("/movement/receive-review/run", data={"doc_ids": [str(doc.id)]})
     html = resp.get_data(as_text=True)
-    assert "Принято с излишком — излишек добавлен в короб (1)" in html
+    assert "Принято с излишком, короба не менялись (1)" in html
     assert "Требуется ручная проверка (0)" in html
     assert "table-warning" in html and "+2" in html and "+3" in html
 
     db.session.refresh(doc)
-    assert doc.received_at is not None and doc.receipt_from_act
+    assert doc.received_at is not None and doc.receipt_changed_boxes is False
     assert doc.received_qty_snapshot == 19 and doc.sent_qty_snapshot == 14
-    # Излишек шапок — в короб, где они уже есть (последний), шарфы — в последний короб.
-    assert BoxItem.query.filter_by(box_id=boxes[1].id, nomenclature_id=n1.id).one().qty == 6
-    assert BoxItem.query.filter_by(box_id=boxes[1].id, nomenclature_id=n2.id).one().qty == 3
+    # В коробах — то, что отправили: излишек только в расхождениях документа.
+    assert BoxItem.query.filter_by(box_id=boxes[1].id, nomenclature_id=n1.id).one().qty == 4
+    assert BoxItem.query.filter_by(box_id=boxes[1].id, nomenclature_id=n2.id).first() is None
     assert BoxItem.query.filter_by(box_id=boxes[0].id, nomenclature_id=n1.id).one().qty == 10
     # Излишек взялся с остатка отправителя.
     assert UnplacedStock.query.filter_by(warehouse_id=sender.id, nomenclature_id=n1.id).one().qty == 8
@@ -500,7 +500,7 @@ def test_identified_surplus_is_accepted_and_added_to_box(mock_orders, mock_items
     found = {(d.nomenclature_id, d.expected_qty, d.received_qty) for d in MovementReceiptDiscrepancy.query.filter_by(document_id=doc.id)}
     assert found == {(n1.id, 14, 16), (n2.id, 0, 3)}
 
-    # «Вернуть в работу» снимает добавленное обратно.
+    # «Вернуть в работу» возвращает излишек на остаток отправителя, короба те же.
     client_logged_in.post(f"/movement/{doc.id}/unreceive")
     db.session.expire_all()
     assert BoxItem.query.filter_by(box_id=boxes[1].id, nomenclature_id=n1.id).one().qty == 4
